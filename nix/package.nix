@@ -11,6 +11,12 @@
 , python3
 , gtk4
 , libadwaita
+, graphene
+, gobject-introspection
+, cairo
+, glib
+, pango
+, harfbuzz
 }:
 
 let
@@ -24,8 +30,16 @@ let
     gnused
     util-linux
   ];
-  giTypeLibPath = lib.makeSearchPath "lib/girepository-1.0" [ gtk4 libadwaita ];
-  libraryPath = lib.makeLibraryPath [ gtk4 libadwaita ];
+  giTypeLibPath = lib.makeSearchPath "lib/girepository-1.0" [
+    gtk4
+    libadwaita
+    graphene
+    gobject-introspection
+    glib.out
+    pango.out
+    harfbuzz
+  ];
+  libraryPath = lib.makeLibraryPath [ gtk4 libadwaita graphene cairo ];
 in
 stdenv.mkDerivation {
   pname = "intel-arc-pro-fan-control";
