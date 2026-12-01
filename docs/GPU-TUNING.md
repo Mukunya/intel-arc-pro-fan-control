@@ -58,3 +58,7 @@ These used to require reverse-engineering and are now implemented:
 - **Temperature limit / throttle point** — `.../gt0/oc/temp_limit` (`xe-gpu-oc temp …`).
 - **Voltage-frequency curve / undervolt** — `.../gt0/oc/vf_curve` (`xe-gpu-oc offset|curve …`).
 - **VRAM memory-speed overclock** — `.../gt0/oc/mem_speed` (`xe-gpu-oc mem …`).
+- **Captured B580 frequency offset** — `.../gt0/oc/freq_offset` accepts only the captured
+  `60` MHz setting for now; it is not integrated into the GUI/CLI and reset/range behavior is
+  unverified. B580 VF-curve reads use its captured read variant; writes are disabled until
+  captured. See [OVERCLOCKING.md](OVERCLOCKING.md).

@@ -116,6 +116,32 @@ Then stress-test and watch temps/clocks:
 sudo xe-gpu watch                # live dashboard
 ```
 
+## Captured B580 frequency offset (experimental)
+
+A Windows BAR0 mailbox capture from an Arc B580, labelled by its owner as the Intel tool's
+`+60 MHz` frequency-offset action, showed a write to PCODE `0x5e/6/domain 0x03` with DATA0
+`60`, followed by `0x5e/8/domain 0x03` and readback `60`. The patched driver exposes this as
+`.../gt0/oc/freq_offset`:
+
+```bash
+cat /sys/bus/pci/devices/<BDF>/tile0/gt0/oc/freq_offset
+echo 60 | sudo tee /sys/bus/pci/devices/<BDF>/tile0/gt0/oc/freq_offset
+```
+
+Only the captured `60` MHz write is enabled. Other values (including zero) return
+`-EOPNOTSUPP`; the trace did not include a reset action or enough values to establish the valid
+range. Reads issue the captured `0x5e/5/domain 0x03` operation and return its error rather than
+guessing a default if the firmware has no staged value. This is a raw sysfs control, not wired
+into the CLI, GUI, or boot persistence. Test manually and capture reset behavior before relying
+on persistence or attempting other offsets. It has not been built or tested on a physical B580.
+
+The same capture reads the B580 VF curve with `0x5d/8/p2=0x13`; this differs from the B60
+`p2=3` read. The captured frequency-offset and VF-read paths are gated to PCI ID `8086:e20b`
+with ASRock subsystem ID `1849:6020`, matching the supplied `lspci` output. VF-curve writes
+are disabled on that exact device because the capture contains no B580 write transaction. The
+B60/B70 VF-curve path remains unchanged; other B580 board variants are not enabled by this
+capture.
+
 ## Safety
 
 - Voltage is clamped to **400–1200 mV**. Start small; undervolts of −20…−40 mV are

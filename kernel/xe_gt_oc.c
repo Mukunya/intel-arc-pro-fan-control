@@ -2,10 +2,14 @@
 /*
  * Copyright © 2026 Intel Corporation
  *
- * Intel Arc Pro (Battlemage) voltage-frequency curve overclocking.
+ * Intel Arc (Battlemage) overclocking controls.
  *
- * The GPU exposes an 86-point voltage-frequency (VF) curve through the PCODE
- * "late-binding" interface. Writing the curve is a bracketed transaction:
+ * The B60/B70 VF-curve controls are separate from the B580-specific frequency
+ * offset captured from Intel's Windows tool; the latter is limited to the
+ * observed +60 MHz transaction.
+ *
+ * The B60/B70 path exposes an 86-point voltage-frequency (VF) curve through
+ * the PCODE "late-binding" interface. Writes use a bracketed transaction:
  *
  *   PCODE_MBOX(0x5f, 2, 0)            begin write session
  *   PCODE_MBOX(0x5d, 0xa, 3) d0=P    write point P = (mV << 8 | index), x86
@@ -35,6 +39,7 @@
 
 #include <linux/cleanup.h>
 #include <linux/kobject.h>
+#include <linux/pci.h>
 #include <linux/sysfs.h>
 
 #include <drm/drm_managed.h>
@@ -51,10 +56,14 @@
 
 #define OC_VF_NPTS	86	/* idx 0x00..0x55; confirmed by B60 KMD DTrace + issue #1 */
 #define OC_VF_TABLE	3
+#define OC_B580_DEVICE_ID	0xe20b
+#define OC_B580_SUBVENDOR_ID	0x1849
+#define OC_B580_SUBDEVICE_ID	0x6020
 #define OC_VMIN_MV	400
 #define OC_VMAX_MV	1200
 
 #define OC_MBOX_READ	PCODE_MBOX(0x5d, 0x8, OC_VF_TABLE)
+#define OC_B580_MBOX_READ	PCODE_MBOX(0x5d, 0x8, 0x13)
 #define OC_MBOX_WRITE	PCODE_MBOX(0x5d, 0xa, OC_VF_TABLE)
 #define OC_MBOX_END	PCODE_MBOX(0x5d, 0xb, OC_VF_TABLE)
 #define OC_MBOX_BEGIN	PCODE_MBOX(0x5f, 0x2, 0x0)
@@ -80,17 +89,36 @@
 #define OC_TEMP_MAX_C		100
 #define OC_TEMP_STOCK_C		100	/* default throttle target */
 
+/* Captured B580 frequency-offset control, in MHz. Only +60 MHz is verified. */
+#define OC_FREQ_OFFSET_DOMAIN		0x03
+#define OC_MBOX_FREQ_OFFSET_READ	PCODE_MBOX(0x5e, 0x5, OC_FREQ_OFFSET_DOMAIN)
+#define OC_MBOX_FREQ_OFFSET_SET		PCODE_MBOX(0x5e, 0x6, OC_FREQ_OFFSET_DOMAIN)
+#define OC_MBOX_FREQ_OFFSET_COMMIT	PCODE_MBOX(0x5e, 0x8, OC_FREQ_OFFSET_DOMAIN)
+#define OC_FREQ_OFFSET_CAPTURED_MHZ	60
+
 static struct xe_device *oc_kobj_to_xe(struct kobject *kobj)
 {
 	return gt_to_xe(kobj_to_gt(kobj->parent));
 }
 
-static int oc_read_point(struct xe_tile *tile, u8 idx, u32 *packed)
+static bool oc_is_b580(struct xe_device *xe)
+{
+	struct pci_dev *pdev = to_pci_dev(xe->drm.dev);
+
+	return xe->info.devid == OC_B580_DEVICE_ID &&
+	       pdev->subsystem_vendor == OC_B580_SUBVENDOR_ID &&
+	       pdev->subsystem_device == OC_B580_SUBDEVICE_ID;
+}
+
+static int oc_read_point(struct xe_device *xe, struct xe_tile *tile, u8 idx,
+			 u32 *packed)
 {
 	u32 val = idx, val1 = 0;
+	u32 mbox = oc_is_b580(xe) ?
+		OC_B580_MBOX_READ : OC_MBOX_READ;
 	int ret;
 
-	ret = xe_pcode_read(tile, OC_MBOX_READ, &val, &val1);
+	ret = xe_pcode_read(tile, mbox, &val, &val1);
 	if (ret)
 		return ret;
 
@@ -110,7 +138,7 @@ static ssize_t vf_curve_show(struct kobject *kobj, struct kobj_attribute *attr,
 	guard(xe_pm_runtime)(xe);
 
 	for (i = 0; i < OC_VF_NPTS; i++) {
-		ret = oc_read_point(tile, i, &packed);
+		ret = oc_read_point(xe, tile, i, &packed);
 		if (ret) {
 			if (i == 0)		/* nothing readable: surface the error */
 				return ret;
@@ -132,12 +160,15 @@ static ssize_t vf_curve_store(struct kobject *kobj, struct kobj_attribute *attr,
 	const char *p = buf;
 	int i, ret, npts;
 
+	if (oc_is_b580(xe))
+		return -EOPNOTSUPP;
+
 	guard(xe_pm_runtime)(xe);
 
 	/* seed with the current curve so a partial write keeps unlisted points;
 	 * stop at the last point the firmware actually exposes */
 	for (npts = 0; npts < OC_VF_NPTS; npts++) {
-		ret = oc_read_point(tile, npts, &packed);
+		ret = oc_read_point(xe, tile, npts, &packed);
 		if (ret)
 			break;
 		mv[npts] = packed >> 8;
@@ -181,6 +212,9 @@ static ssize_t mem_speed_show(struct kobject *kobj, struct kobj_attribute *attr,
 	u32 mbps = 0, hi = 0;
 	int ret;
 
+	if (oc_is_b580(xe))
+		return -EOPNOTSUPP;
+
 	guard(xe_pm_runtime)(xe);
 
 	/* p1=5 read returns -EPROTO until a value has been staged (fresh boot =
@@ -199,6 +233,9 @@ static ssize_t mem_speed_store(struct kobject *kobj, struct kobj_attribute *attr
 	struct xe_tile *tile = xe_device_get_root_tile(xe);
 	u32 mbps, c0 = 0, c1 = 0;
 	int ret;
+
+	if (oc_is_b580(xe))
+		return -EOPNOTSUPP;
 
 	ret = kstrtou32(buf, 0, &mbps);
 	if (ret)
@@ -224,6 +261,9 @@ static ssize_t temp_limit_show(struct kobject *kobj, struct kobj_attribute *attr
 	u32 degc = 0, hi = 0;
 	int ret;
 
+	if (oc_is_b580(xe))
+		return -EOPNOTSUPP;
+
 	guard(xe_pm_runtime)(xe);
 
 	ret = xe_pcode_read(tile, OC_MBOX_TEMP_READ, &degc, &hi);
@@ -241,6 +281,9 @@ static ssize_t temp_limit_store(struct kobject *kobj, struct kobj_attribute *att
 	u32 degc, c0 = 0, c1 = 0;
 	int ret;
 
+	if (oc_is_b580(xe))
+		return -EOPNOTSUPP;
+
 	ret = kstrtou32(buf, 0, &degc);
 	if (ret)
 		return ret;
@@ -257,14 +300,66 @@ static ssize_t temp_limit_store(struct kobject *kobj, struct kobj_attribute *att
 	return count;
 }
 
+static ssize_t freq_offset_show(struct kobject *kobj, struct kobj_attribute *attr,
+				char *buf)
+{
+	struct xe_device *xe = oc_kobj_to_xe(kobj);
+	struct xe_tile *tile = xe_device_get_root_tile(xe);
+	u32 mhz = 0, hi = 0;
+	int ret;
+
+	if (!oc_is_b580(xe))
+		return -EOPNOTSUPP;
+
+	guard(xe_pm_runtime)(xe);
+
+	ret = xe_pcode_read(tile, OC_MBOX_FREQ_OFFSET_READ, &mhz, &hi);
+	if (ret)
+		return ret;
+
+	return sysfs_emit(buf, "%u\n", mhz);
+}
+
+static ssize_t freq_offset_store(struct kobject *kobj, struct kobj_attribute *attr,
+				 const char *buf, size_t count)
+{
+	struct xe_device *xe = oc_kobj_to_xe(kobj);
+	struct xe_tile *tile = xe_device_get_root_tile(xe);
+	u32 mhz, c0 = 0, c1 = 0;
+	int ret;
+
+	if (!oc_is_b580(xe))
+		return -EOPNOTSUPP;
+
+	ret = kstrtou32(buf, 0, &mhz);
+	if (ret)
+		return ret;
+	if (mhz != OC_FREQ_OFFSET_CAPTURED_MHZ)
+		return -EOPNOTSUPP;
+
+	guard(xe_pm_runtime)(xe);
+
+	ret = xe_pcode_write64_timeout(tile, OC_MBOX_FREQ_OFFSET_SET, mhz, 0, 1);
+	if (ret)
+		return ret;
+
+	ret = xe_pcode_read(tile, OC_MBOX_FREQ_OFFSET_COMMIT, &c0, &c1);
+	if (ret)
+		return ret;
+
+	return count;
+}
+
 static struct kobj_attribute attr_vf_curve = __ATTR_RW(vf_curve);
 static struct kobj_attribute attr_mem_speed = __ATTR_RW(mem_speed);
 static struct kobj_attribute attr_temp_limit = __ATTR_RW(temp_limit);
+static struct kobj_attribute attr_freq_offset = __ATTR_RW(freq_offset);
 
 static const struct attribute *oc_attrs[] = {
 	&attr_vf_curve.attr,
 	&attr_mem_speed.attr,
 	&attr_temp_limit.attr,
+	&attr_freq_offset.attr,
 	NULL,
 };
 

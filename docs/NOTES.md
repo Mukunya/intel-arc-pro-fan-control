@@ -102,13 +102,17 @@ Tested by replaying writes on a real B60:
   HBM/PVC-specific or telemetry that expect a precise call sequence. Conclusion: the Windows app is
   the complete *safely reachable* OC surface; there are no hidden runtime knobs.
 
-### 2.7 Online research validation
-Confirmed against the Linux kernel `xe_pcode` docs/headers, the `xe_pcode_fwctl` patch (a generic
-userspace PCODE path Intel is upstreaming — worth watching), IGCL (Intel Graphics Control Library
-`ctlOverclock*`), and B580 community tuning: upstream `xe` only implements the `0x5c` **reads**; the
-`0x5d`/`0x5e` **writes** are Intel-private late-binding ops never upstreamed — exactly the gap we
-filled. The consumer B580 (same Battlemage silicon) has the identical OC surface; IGCL's full OC
-parameter set is entirely covered by our implementation.
+### 2.7 Online research and B580 capture
+The B60 implementation was checked against Linux `xe_pcode` docs/headers and IGCL
+(`ctlOverclock*`). Do not assume that it covers the full OC surface on every Battlemage board.
+
+A user-provided BAR0 capture from an Arc B580, identified by its owner as the Intel tool's
+`+60 MHz` frequency-offset action, contains `0x5e/6/domain 0x03` with DATA0 `60`, followed by
+`0x5e/8/domain 0x03` and a readback of `60`. This differs from the B60 VF-curve, memory and
+temperature controls above. The experimental `oc/freq_offset` sysfs supports only that captured
+value; the trace has no baseline, second offset or reset run, so valid range, zero/reset behavior
+and persistence remain unknown. The trace's `0x5d/8/0x13` VF reads do not establish a matching
+B580 VF write sequence.
 
 ---
 
