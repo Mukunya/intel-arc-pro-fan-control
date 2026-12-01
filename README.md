@@ -136,6 +136,50 @@ sudo systemctl enable --now xe-gpu-oc.service
 Full step-by-step (with the module install/reload, `.zst` gotcha, and verification):
 **[docs/INSTALL.md](docs/INSTALL.md)**.
 
+## NixOS
+
+The flake packages the CLI tools and GTK4/libadwaita dashboard, and exports a NixOS module
+for installing them and optionally managing the boot-time persistence services:
+
+```nix
+{
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+  inputs.arc-control.url = "github:exzile/intel-arc-pro-fan-control";
+
+  outputs = inputs@{ nixpkgs, ... }: {
+    nixosConfigurations.host = nixpkgs.lib.nixosSystem {
+      system = "x86_64-linux";
+      modules = [
+        inputs.arc-control.nixosModules.default
+        ({ ... }: {
+          services.intel-arc-pro-fan-control = {
+            enable = true;
+            kernel.enable = true; # builds and loads patched xe.ko only (no kernel rebuild)
+            gpuTuning.enable = true;
+            fanCurve.enable = true; # requires the patched kernel module
+            # overclock.enable = true; # requires xe_gt_oc support
+            # vramUsage.enable = true; # optional debugfs VRAM metric for the GUI
+          };
+        })
+      ];
+    };
+  };
+}
+```
+
+Then rebuild with `sudo nixos-rebuild switch --flake .#<hostname>` and reboot. The NixOS module
+builds the patched in-tree driver as a kernel-specific module package, installs it ahead of the
+stock `xe`, and requests that `xe` be loaded. It compiles the xe driver only; it does not rebuild
+or replace the kernel image. It requires the selected kernel to have `CONFIG_DRM_XE=m`; kernels
+that build xe into the image (`=y`) cannot use this replacement. The fan patch has been built
+against the flake's pinned Nixpkgs Linux 6.18.65; kernel source changes can make the patch fail
+to apply or compile, in which case Nix stops the rebuild without changing the running system.
+Keep the previous NixOS generation available as a rollback option.
+
+The package is also available directly with `nix build github:exzile/intel-arc-pro-fan-control`.
+Fan-curve and tuning service settings can be overridden with
+`services.intel-arc-pro-fan-control.fanCurve.config` and `.gpuTuning.config`.
+
 ## Usage
 
 ```bash

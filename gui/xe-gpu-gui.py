@@ -297,7 +297,7 @@ class XeGpu:
 
     def oc_offset(self):
         # persisted VF-curve offset (mV) from /etc/xe-gpu-oc.conf; 0 = stock, None = custom curve
-        for line in (_read("/etc/xe-gpu-oc.conf") or "").splitlines():
+        for line in (_read(os.environ.get("XE_GPU_OC_CONFIG", "/etc/xe-gpu-oc.conf")) or "").splitlines():
             if line.strip().startswith("VOLTAGE_OFFSET="):
                 v = line.split("=", 1)[1].strip()
                 if v == "custom":
@@ -738,10 +738,16 @@ def run_priv(args, parent, after=None):
     # pkexec sanitizes PATH (often no /usr/local/bin) -> use absolute paths.
     args = [HELPER_PATHS.get(args[0], args[0])] + list(args[1:])
     cmd = ["pkexec"]
-    # multi-GPU: pkexec strips the env, so pass the selected card's BDF via `env`
+    # pkexec strips the environment, so pass required GPU/config settings explicitly.
+    env_vars = []
     bdf = getattr(getattr(parent, "gpu", None), "bdf", None)
     if getattr(parent, "_multi_gpu", False) and bdf:
-        cmd += ["/usr/bin/env", f"ARC_GPU_BDF={bdf}"]
+        env_vars.append(f"ARC_GPU_BDF={bdf}")
+    oc_config = os.environ.get("XE_GPU_OC_CONFIG")
+    if oc_config:
+        env_vars.append(f"XE_GPU_OC_CONFIG={oc_config}")
+    if env_vars:
+        cmd += [shutil.which("env") or "/usr/bin/env", *env_vars]
     cmd += args
     try:
         p = subprocess.Popen(cmd, stderr=subprocess.PIPE, text=True)
@@ -1548,7 +1554,7 @@ class VoltageCurveView(Gtk.Box):
             if self.f_mem is not None and "mem" in saved:   self.mem_stock  = int(saved["mem"])
             if self.f_temp is not None and "temp" in saved: self.temp_stock = int(saved["temp"])
             return
-        if not os.path.exists("/etc/xe-gpu-oc.conf"):
+        if not os.path.exists(os.environ.get("XE_GPU_OC_CONFIG", "/etc/xe-gpu-oc.conf")):
             if self.f_mem is not None:
                 m = self.gpu.read_mem_speed()
                 if m: self.mem_stock = int(m)

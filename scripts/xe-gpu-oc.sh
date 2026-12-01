@@ -35,7 +35,7 @@ TEMP_STOCK=100
 STOCKDIR=/var/lib/xe-gpu-oc
 STOCK="$STOCKDIR/stock-curve"
 APPLIED="$STOCKDIR/applied-curve"
-CONF=/etc/xe-gpu-oc.conf
+CONF="${XE_GPU_OC_CONFIG:-/etc/xe-gpu-oc.conf}"
 PROFDIR="$STOCKDIR/profiles"     # saved named OC profiles (voltage/memory/temp)
 
 die(){ echo "xe-gpu-oc: $*" >&2; exit 1; }
