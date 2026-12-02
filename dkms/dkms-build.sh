@@ -59,6 +59,17 @@ if "xe_gt_oc_init(gt)" not in s:
     if a in s: s=s.replace(a,a+"\n\terr = xe_gt_oc_init(gt);\n\tif (err)\n\t\treturn err;\n",1)
     else: sys.exit("dkms-build: xe_gt.c init anchor not found")
 open(gt,"w").write(s)
+
+debugfs=XE+"/xe_gt_debugfs.c"; s=open(debugfs).read()
+if '#include "xe_gt_oc.h"' not in s:
+    anchor='#include "xe_gt.h"\n'
+    if anchor not in s: sys.exit("dkms-build: xe_gt_debugfs.c include anchor not found")
+    s=s.replace(anchor,anchor+'#include "xe_gt_oc.h"\n',1)
+hook="\troot->d_inode->i_private = gt;\n"
+if "xe_gt_oc_debugfs_register(gt, root);" not in s:
+    if hook not in s: sys.exit("dkms-build: xe_gt_debugfs.c debugfs root anchor not found")
+    s=s.replace(hook,hook+"\n\txe_gt_oc_debugfs_register(gt, root);\n",1)
+open(debugfs,"w").write(s)
 PY
 
 # --- real config + version from the target kernel's headers ------------------

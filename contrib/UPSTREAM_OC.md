@@ -22,11 +22,14 @@ the current tree so the hunk offsets match:
 cp /path/to/repo/kernel/xe_gt_oc.c drivers/gpu/drm/xe/
 cp /path/to/repo/kernel/xe_gt_oc.h drivers/gpu/drm/xe/
 
-# wire the Makefile + xe_gt.c (same two lines the installer adds)
+# wire the Makefile, xe_gt.c, and GT debugfs registration
 sed -i 's|\txe_gt_freq.o \\|\txe_gt_freq.o \\\n\txe_gt_oc.o \\|' drivers/gpu/drm/xe/Makefile
 sed -i 's|#include "xe_gt_freq.h"|#include "xe_gt_freq.h"\n#include "xe_gt_oc.h"|' drivers/gpu/drm/xe/xe_gt.c
 # add the xe_gt_oc_init(gt) call after xe_gt_freq_init(gt) in xe_gt_init()
 $EDITOR drivers/gpu/drm/xe/xe_gt.c
+sed -i 's|#include "xe_gt.h"|#include "xe_gt.h"\n#include "xe_gt_oc.h"|' drivers/gpu/drm/xe/xe_gt_debugfs.c
+# add xe_gt_oc_debugfs_register(gt, root) after root->d_inode->i_private = gt;
+$EDITOR drivers/gpu/drm/xe/xe_gt_debugfs.c
 ```
 
 ## 3. Build + checkpatch
@@ -40,7 +43,8 @@ make -j"$(nproc)" M=drivers/gpu/drm/xe            # must compile clean
 
 ```bash
 git add drivers/gpu/drm/xe/xe_gt_oc.c drivers/gpu/drm/xe/xe_gt_oc.h \
-        drivers/gpu/drm/xe/Makefile drivers/gpu/drm/xe/xe_gt.c
+        drivers/gpu/drm/xe/Makefile drivers/gpu/drm/xe/xe_gt.c \
+        drivers/gpu/drm/xe/xe_gt_debugfs.c
 git commit -s        # -s adds your Signed-off-by (you are attesting the DCO)
 ```
 

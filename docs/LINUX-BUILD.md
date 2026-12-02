@@ -17,6 +17,8 @@ guide covers building and installing it on **your running kernel**.
 
 * `…/hwmon/hwmonN/pwm1_enable`, `pwm1`, `pwm1_auto_pointN_{temp,pwm}` — fan curve
 * `…/tile0/gt0/oc/vf_curve`, `mem_speed`, `temp_limit` — overclock / undervolt
+* `/sys/kernel/debug/dri/<N>/tile0/gt0/pcode_replay` — restricted, root-only
+  PCODE mailbox replay for manual testing (see [PCODE-REPLAY.md](PCODE-REPLAY.md))
 * The GUI's **Overclock** tab appears (it's gated on `vf_curve` existing)
 
 ## Prerequisites
@@ -78,11 +80,14 @@ sudo tar -xf /usr/src/linux-source-$BASE/linux-source-$BASE.tar.* -C /usr/src/xe
 # 2. apply the fan patch
 ( cd "$SRC" && sudo patch -p1 --fuzz=5 -i /path/to/repo/patch/xe-fan-control-*.patch )
 
-# 3. apply the OC feature (copy impl + three hooks)
+# 3. apply the OC feature (copy impl + build/debugfs hooks)
 sudo cp /path/to/repo/kernel/xe_gt_oc.{c,h} "$XE/"
 #   Makefile:  add `xe_gt_oc.o \` next to `xe_gt_freq.o \`
 #   xe_gt.c:   add `#include "xe_gt_oc.h"` and, in xe_gt_init(), an
 #              `xe_gt_oc_init(gt)` call right after the xe_gt_freq_init() block.
+#   xe_gt_debugfs.c: include `xe_gt_oc.h` and call
+#              `xe_gt_oc_debugfs_register(gt, root)` just after assigning
+#              `root->d_inode->i_private = gt`.
 
 # 4. use the RUNNING kernel's real config
 sudo cp "$HDR/.config" "$SRC/.config"

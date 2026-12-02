@@ -61,6 +61,25 @@ stdenv.mkDerivation {
         )
     gt.write_text(source)
 
+    gt_debugfs = xe / "xe_gt_debugfs.c"
+    source = gt_debugfs.read_text()
+    include = '#include "xe_gt.h"\n'
+    if '#include "xe_gt_oc.h"' not in source:
+        if include not in source:
+            raise SystemExit("xe_gt_debugfs.c has no xe_gt.h include anchor")
+        source = source.replace(include, include + '#include "xe_gt_oc.h"\n', 1)
+
+    debugfs_root = "\troot->d_inode->i_private = gt;\n"
+    if "xe_gt_oc_debugfs_register(gt, root);" not in source:
+        if debugfs_root not in source:
+            raise SystemExit("xe_gt_debugfs.c has no debugfs root anchor")
+        source = source.replace(
+            debugfs_root,
+            debugfs_root + "\n\txe_gt_oc_debugfs_register(gt, root);\n",
+            1,
+        )
+    gt_debugfs.write_text(source)
+
     hwmon = xe / "xe_hwmon.c"
     source = hwmon.read_text()
 

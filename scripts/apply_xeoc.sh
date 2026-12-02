@@ -46,6 +46,25 @@ grep -q '#include "xe_gt_oc.h"' "$XE/xe_gt.c" || \
   sed -i 's|#include "xe_gt_freq.h"|#include "xe_gt_freq.h"\n#include "xe_gt_oc.h"|' "$XE/xe_gt.c"
 grep -q 'xe_gt_oc_init' "$XE/xe_gt.c" || \
   perl -0777 -pi -e 's/(\terr = xe_gt_freq_init\(gt\);\n\tif \(err\)\n\t\treturn err;\n)/$1\n\terr = xe_gt_oc_init(gt);\n\tif (err)\n\t\treturn err;\n/' "$XE/xe_gt.c"
+python3 - "$XE/xe_gt_debugfs.c" <<'PY'
+import pathlib
+import sys
+
+path = pathlib.Path(sys.argv[1])
+source = path.read_text()
+include = '#include "xe_gt.h"\n'
+if '#include "xe_gt_oc.h"' not in source:
+    if include not in source:
+        raise SystemExit("xe_gt_debugfs.c include anchor not found")
+    source = source.replace(include, include + '#include "xe_gt_oc.h"\n', 1)
+
+root = "\troot->d_inode->i_private = gt;\n"
+if "xe_gt_oc_debugfs_register(gt, root);" not in source:
+    if root not in source:
+        raise SystemExit("xe_gt_debugfs.c debugfs root anchor not found")
+    source = source.replace(root, root + "\n\txe_gt_oc_debugfs_register(gt, root);\n", 1)
+path.write_text(source)
+PY
 
 echo "=== 3. prepare + build (from source root so xe_gen_wa_oob host tool builds) ==="
 [ -f "/boot/config-$KREL" ] && cp "/boot/config-$KREL" "$SRC/.config"

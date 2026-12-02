@@ -101,7 +101,7 @@ fi
 # ---------------------------------------------------------------------------
 log "4/8  Apply the overclock (VF-curve) feature"
 # The impl files live in the repo (kernel/); the checked-in 0001-*.patch is a
-# malformed skeleton — we copy the files and apply three anchored hooks instead,
+# malformed skeleton — we copy the files and apply anchored hooks instead,
 # which is robust across kernel-version line shifts.
 cp -v "$REPO_DIR/kernel/xe_gt_oc.c" "$REPO_DIR/kernel/xe_gt_oc.h" "$XE/"
 python3 - "$XE" <<'PY'
@@ -134,6 +134,20 @@ if "xe_gt_oc_init(gt)" not in s:
     else:
         sys.exit("  !! xe_gt.c init anchor not found — hand-place xe_gt_oc_init(gt)")
 open(gt, "w").write(s)
+
+# Register the root-only mailbox replay file in the GT's debugfs directory.
+debugfs = XE + "/xe_gt_debugfs.c"; s = open(debugfs).read()
+if '#include "xe_gt_oc.h"' not in s:
+    anchor = '#include "xe_gt.h"\n'
+    if anchor not in s:
+        sys.exit("  !! xe_gt_debugfs.c include anchor not found")
+    s = s.replace(anchor, anchor + '#include "xe_gt_oc.h"\n', 1)
+hook = "\troot->d_inode->i_private = gt;\n"
+if "xe_gt_oc_debugfs_register(gt, root);" not in s:
+    if hook not in s:
+        sys.exit("  !! xe_gt_debugfs.c debugfs root anchor not found")
+    s = s.replace(hook, hook + "\n\txe_gt_oc_debugfs_register(gt, root);\n", 1)
+open(debugfs, "w").write(s)
 PY
 
 # ---------------------------------------------------------------------------
