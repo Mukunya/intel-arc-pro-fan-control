@@ -321,6 +321,16 @@ class XeGpu:
     def temp_node(self):
         return os.path.join(self.card or "_", "device/tile0/gt0/oc/temp_limit")
 
+    def oc_node_path(self, name):
+        return os.path.join(self.card or "_", "device/tile0/gt0/oc", name)
+
+    def pcode_limit(self, name):
+        return _int(self.oc_node_path(name))
+
+    @property
+    def pcode_limits_available(self):
+        return os.path.exists(self.oc_node_path("freq_offset"))
+
     @property
     def temp_available(self):
         return os.path.exists(self.temp_node())
@@ -1146,6 +1156,10 @@ class SliderField:
         self.scale.set_sensitive(on); self.spin.set_sensitive(on)
         self.label.set_opacity(1.0 if on else 0.45)
 
+    def set_range(self, lo, hi):
+        self.adj.set_lower(lo)
+        self.adj.set_upper(max(lo, hi))
+
     def mark(self, changed):
         (self.label.add_css_class if changed else self.label.remove_css_class)("field-changed")
 
@@ -1174,6 +1188,8 @@ class VoltageCurveView(Gtk.Box):
         self._loading = True
         self.vsec = self.msec = self.tsec = None   # OC section boxes (gated on unsupported GPUs)
         self._oc_gated_done = False
+        self.pcode_fields = {}
+        self.pcode_applied = {}
 
         # ===== top strip: live telemetry (left) + profile manager (right) =====
         top = Gtk.Box(spacing=8); top.add_css_class("mode-row")
@@ -1313,6 +1329,41 @@ class VoltageCurveView(Gtk.Box):
             pgrid.attach(self.profile_dd, 2, pr, 1, 1)
         psec.append(pgrid); right.append(psec)
 
+        if self.gpu.pcode_limits_available:
+            pcode_sec = card(
+                "Experimental PCODE limits",
+                "Direct mailbox-backed settings, separate from the xe hwmon cap and VF-curve "
+                "controls. Writes are not persisted across reboot. Power parameters are raw "
+                "DATA0 values; their relationship to the percentage setting is not fully known.")
+            pcode_grid = Gtk.Grid(column_spacing=12, row_spacing=10)
+            self.pcode_fields = {}
+            specs = (
+                ("freq_offset", "Frequency offset", -300, 300, 1, 0, "MHz",
+                 "Signed PCODE offset. Captured tests used +60 and +120 MHz; other values "
+                 "are firmware-dependent."),
+                ("voltage_limit", "Voltage limit", 0, 100, 1, 0, "tool units",
+                 "Intel-tool units; the driver maps this to raw DATA0 using 1.8 × value. "
+                 "This is not the VF-curve voltage ceiling. Prior B580 testing coincided with "
+                 "hwmon power1_cap becoming zero; cause unknown. Test at idle and check readbacks."),
+                ("power_limit", "PCODE power limit", 0, 150, 1, 100, "%",
+                 "Maps to DATA0 = round(1680 × percent / 100). Zero may disable the override."),
+                ("power_param_38", "Power parameter 0x38", 0, 10000, 1, 3494, "raw",
+                 "Raw DATA0 parameter. Captured values include 3494 and 3536."),
+                ("power_param_78", "Power parameter 0x78", 0, 10000, 1, 800, "raw",
+                 "Raw DATA0 parameter; the capture used 800."),
+                ("power_param_80", "Power parameter 0x80", 0, 10000, 1, 4000, "raw",
+                 "Raw DATA0 parameter; the capture used 4000."),
+            )
+            for row, (name, label, lo, hi, step, default, unit, tip) in enumerate(specs):
+                callback = self._on_power_limit_changed if name == "power_limit" else self._on_knob
+                field = SliderField(
+                    pcode_grid, row, "preferences-system-symbolic", label,
+                    lo, hi, step, default, unit, tip=tip, on_change=callback)
+                self.pcode_fields[name] = field
+                self.pcode_applied[name] = default
+            pcode_sec.append(pcode_grid)
+            right.append(pcode_sec)
+
         # --- Section: Memory ---
         self.f_mem = None
         if self.gpu.mem_available:
@@ -1323,7 +1374,7 @@ class VoltageCurveView(Gtk.Box):
             self.mem_applied = 19000; self.mem_stock = 19000
             self.f_mem = SliderField(
                 mgrid, 0, "drive-harddisk-symbolic", "Memory speed",
-                14.0, 24.0, 0.1, 19.0, "Gbps", digits=2,
+                14.0, 24.0, 0.01, 19.0, "Gbps", digits=2,
                 tip="GDDR6 data rate. Higher = more VRAM bandwidth; raise cautiously.",
                 on_change=self._on_knob)
             msec.append(mgrid); self.msec = msec; right.append(msec)
@@ -1366,7 +1417,10 @@ class VoltageCurveView(Gtk.Box):
         bar.append(self.stockbench_btn)
         bar.append(icon_button("view-refresh-symbolic", "Re-read everything from the GPU",
                                lambda *_: self._load(), label="Reload"))
-        self.reset_btn = icon_button("edit-undo-symbolic", "Restore stock curve + memory + temp",
+        self.reset_btn = icon_button(
+            "edit-undo-symbolic",
+            "Restore stock curve, Linux power/clocks, memory and temp; leave experimental PCODE "
+            "settings unchanged",
                                      self._reset, label="Reset")
         bar.append(self.reset_btn)
         self.apply_btn = icon_button("emblem-ok-symbolic",
@@ -1416,6 +1470,16 @@ class VoltageCurveView(Gtk.Box):
 
     def _on_knob(self):
         self._hint(); self.area.queue_draw(); self._mark()
+
+    def _on_power_limit_changed(self):
+        percent = int(self.pcode_fields["power_limit"].value)
+        param = self.pcode_fields.get("power_param_38")
+        if param is not None and int(param.value) in (0, 3494, 3536):
+            if percent == 104:
+                param.value = 3494
+            elif percent == 108:
+                param.value = 3536
+        self._on_knob()
 
     # ---- live telemetry (fed by the window's 2s refresh) ----
     def set_telemetry(self, mhz, temp_c, rpm):
@@ -1491,12 +1555,17 @@ class VoltageCurveView(Gtk.Box):
         self.hint.set_text("reading…"); self.area.queue_draw()
 
         def work():
-            data = self.gpu.read_vf_curve()
+            data = {
+                "curve": self.gpu.read_vf_curve(),
+                "pcode": {name: self.gpu.pcode_limit(name) for name in self.pcode_fields},
+            }
             GLib.idle_add(self._loaded, data)
         threading.Thread(target=work, daemon=True).start()
 
     def _loaded(self, data):
         self._loading = False
+        pcode = data["pcode"]
+        data = data["curve"]
         off = self.gpu.oc_offset()               # int = uniform offset, None = custom curve
         self.applied = off if isinstance(off, int) else 0
         if data:
@@ -1529,10 +1598,16 @@ class VoltageCurveView(Gtk.Box):
             if cap:
                 self.pow_applied = int(cap); self.f_pow.value = cap
         cl = self.gpu.clocks()
+        self.refresh_clock_limits(cl)
         if cl.get("min"):
             self.cmin_applied = int(cl["min"]); self.f_cmin.value = cl["min"]
         if cl.get("max"):
             self.cmax_applied = int(cl["max"]); self.f_cmax.value = cl["max"]
+        for name, field in self.pcode_fields.items():
+            value = pcode.get(name)
+            if value is not None and field.adj.get_lower() <= value <= field.adj.get_upper():
+                self.pcode_applied[name] = value
+                field.value = value
         if self.profile_dd is not None:
             prof = self.gpu.power_profile()
             opts = (prof or {}).get("options") or []
@@ -1544,6 +1619,28 @@ class VoltageCurveView(Gtk.Box):
         self._hint(); self.area.queue_draw(); self._mark()
         self._apply_oc_gate(bool(data))
         return False
+
+    def refresh_clock_limits(self, clocks):
+        lower = clocks.get("rpn")
+        upper = clocks.get("rp0")
+        if lower is None or upper is None or upper < lower:
+            return
+
+        min_dirty = int(self.f_cmin.value) != int(self.cmin_applied)
+        max_dirty = int(self.f_cmax.value) != int(self.cmax_applied)
+        self.f_cmin.set_range(lower, upper)
+        self.f_cmax.set_range(lower, upper)
+
+        live_min = clocks.get("min")
+        live_max = clocks.get("max")
+        if live_min is not None:
+            self.cmin_applied = int(live_min)
+            if not min_dirty:
+                self.f_cmin.value = live_min
+        if live_max is not None:
+            self.cmax_applied = int(live_max)
+            if not max_dirty:
+                self.f_cmax.value = live_max
 
     def _calibrate_stock(self):
         # Determine this card's stock mem/temp instead of assuming the B60 defaults.
@@ -1569,20 +1666,19 @@ class VoltageCurveView(Gtk.Box):
             self._stock_uncalibrated = True
 
     def _apply_oc_gate(self, functional):
-        # The voltage-curve / memory-speed / temperature-limit controls ride on the
-        # xe_gt_oc PCODE ops, which the Arc Pro B70 (Battlemage G31) firmware rejects
-        # (the driver reports them unsupported, so vf_curve reads back empty). Gray those
-        # sections out — power cap and clock limits (plain driver sysfs) keep working.
+        # A readable VF curve is the capability probe for curve editing and profiles.
+        # Keep independent PCODE limit attributes available; their own sysfs reads and
+        # writes report unsupported commands without hiding unrelated controls.
         if functional or self._oc_gated_done:
             return
         self._oc_gated_done = True
-        for w in (self.vsec, self.msec, self.tsec, self.prof_dd, self.prof_save_btn,
+        for w in (self.vsec, self.tsec, self.prof_dd, self.prof_save_btn,
                   self.prof_load_btn, self.prof_del_btn, self.reset_btn):
             if w is not None:
                 w.set_sensitive(False)
         banner = Adw.Banner(title=(
-            "Overclocking isn't available on this GPU — its firmware doesn't expose the "
-            "voltage curve, memory speed, or temperature limit. Power and clock limits still work."))
+            "VF-curve editing and saved curve profiles are unavailable — the firmware did not "
+            "return a voltage-frequency table. Independent sysfs controls remain available."))
         banner.set_revealed(True)
         self.prepend(banner)
 
@@ -1663,8 +1759,10 @@ class VoltageCurveView(Gtk.Box):
         changed = self._vf_changed()
         if self.f_pow is not None:
             changed |= int(self.f_pow.value) != int(self.pow_applied)
+        changed |= any(int(field.value) != int(self.pcode_applied[name])
+                       for name, field in self.pcode_fields.items())
         if self.f_mem is not None:
-            changed |= int(self.f_mem.value * 1000) != int(self.mem_applied)
+            changed |= int(round(self.f_mem.value * 1000)) != int(self.mem_applied)
         if self.f_temp is not None:
             changed |= int(self.f_temp.value) != int(self.temp_applied)
         changed |= int(self.f_cmin.value) != int(self.cmin_applied)
@@ -1682,8 +1780,10 @@ class VoltageCurveView(Gtk.Box):
         self.f_vlim.mark(self._vlim() < VMAX_MV)
         if self.f_pow is not None:
             self.f_pow.mark(int(self.f_pow.value) != int(self.pow_applied))
+        for name, field in self.pcode_fields.items():
+            field.mark(int(field.value) != int(self.pcode_applied[name]))
         if self.f_mem is not None:
-            self.f_mem.mark(int(self.f_mem.value * 1000) != int(self.mem_applied))
+            self.f_mem.mark(int(round(self.f_mem.value * 1000)) != int(self.mem_applied))
         if self.f_temp is not None:
             tl = self.f_temp.label
             for c in ("field-changed", "field-hot"):
@@ -1733,7 +1833,7 @@ class VoltageCurveView(Gtk.Box):
         if len(tune) > 2:
             queue.append((tune, lambda oks=tune_oks: [f() for f in oks], ", ".join(tune_lbls)))
         if self.f_mem is not None:
-            wm = int(self.f_mem.value * 1000)
+            wm = int(round(self.f_mem.value * 1000))
             if wm != int(self.mem_applied):
                 queue.append((["xe-gpu-oc", "mem", str(wm)],
                               lambda wm=wm: setattr(self, "mem_applied", wm),
@@ -1744,16 +1844,42 @@ class VoltageCurveView(Gtk.Box):
                 queue.append((["xe-gpu-oc", "temp", str(wt)],
                               lambda wt=wt: setattr(self, "temp_applied", wt),
                               f"temp {wt}°C"))
+        power_field = self.pcode_fields.get("power_limit")
+        power_changed = (power_field is not None and
+                         int(power_field.value) != int(self.pcode_applied["power_limit"]))
+        for name in ("freq_offset", "voltage_limit",
+                     "power_param_38", "power_param_78", "power_param_80"):
+            field = self.pcode_fields.get(name)
+            if field is None:
+                continue
+            value = int(field.value)
+            if value != int(self.pcode_applied[name]) or (
+                    power_changed and name.startswith("power_param_")):
+                command = ("freq" if name == "freq_offset" else
+                           "voltage" if name == "voltage_limit" else
+                           "power-param")
+                args = (["xe-gpu-oc", command, str(value)] if command != "power-param"
+                        else ["xe-gpu-oc", command, name.rsplit("_", 1)[1], str(value)])
+                queue.append((args,
+                              lambda name=name, value=value:
+                                  self.pcode_applied.__setitem__(name, value),
+                              f"{name.replace('_', ' ')} {value}"))
+        if power_changed:
+            value = int(power_field.value)
+            queue.append((["xe-gpu-oc", "power-limit", str(value)],
+                          lambda value=value:
+                              self.pcode_applied.__setitem__("power_limit", value),
+                          f"PCODE power limit {value}%"))
         if not queue:
             return
 
         def run_next(i):
             if i >= len(queue):
-                self._mark(); return
+                self._load(); return
             args, on_ok, _ = queue[i]
             run_priv(args, self.window, lambda: (on_ok(), run_next(i + 1)))
         run_next(0)
-        self.window.toast("Applying " + ", ".join(q[2] for q in queue) + " (saved)…")
+        self.window.toast("Applying " + ", ".join(q[2] for q in queue) + "…")
 
     def _vf_done(self, off, curve):
         if off is not None:
@@ -1767,7 +1893,8 @@ class VoltageCurveView(Gtk.Box):
             self.applied = 0; self.applied_curve = None
             run_priv(["xe-gpu-tune", "reset"], self.window, self._load)   # then power/clocks/profile
         run_priv(["xe-gpu-oc", "reset"], self.window, after_oc)
-        self.window.toast("Restoring stock curve + power/clocks + memory + temp…")
+        self.window.toast("Restoring stock curve + Linux power/clocks + memory + temp; "
+                          "experimental PCODE settings are unchanged…")
 
     # ---- stability test ----
     def _loader_cands(self):
@@ -1982,7 +2109,7 @@ class VoltageCurveView(Gtk.Box):
             tgt = list(self.stock) if force_stock else self._target_curve()
             cmd += ["--oc-curve", " ".join(f"{i}:{mv}" for i, mv in enumerate(tgt))]
             if self.f_mem is not None:
-                memv = self.mem_stock if force_stock else int(self.f_mem.value * 1000)
+                memv = self.mem_stock if force_stock else int(round(self.f_mem.value * 1000))
                 cmd += ["--oc-mem", str(int(memv))]
             if self.f_temp is not None:
                 tempv = self.temp_stock if force_stock else int(self.f_temp.value)
@@ -2254,7 +2381,7 @@ class VoltageCurveView(Gtk.Box):
         if self._is_stock():
             return "stock"
         parts = [",".join(str(v) for v in self._target_curve())]
-        if self.f_mem is not None:  parts.append("m%d" % int(self.f_mem.value * 1000))
+        if self.f_mem is not None:  parts.append("m%d" % int(round(self.f_mem.value * 1000)))
         if self.f_temp is not None: parts.append("t%d" % int(self.f_temp.value))
         return hashlib.sha1("|".join(parts).encode()).hexdigest()[:12]
 
@@ -2765,6 +2892,8 @@ class Window(Adw.ApplicationWindow):
         if pkg:
             self.editor.cur_pkg = pkg["c"]
         if getattr(self, "oc_view", None) is not None:
+            self.oc_view.refresh_clock_limits(cl)
+            self.oc_view._mark()
             self.oc_view.set_telemetry(cl.get("cur"), pkg["c"] if pkg else None, data["fan"].get("rpm"))
         return False
 

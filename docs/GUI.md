@@ -67,7 +67,7 @@ A graphical editor for the 10-point hardware fan table, plus the fan mode button
 
 Appears only when the `xe_gt_oc` patch is loaded (it exposes `.../gt0/oc/vf_curve` — see
 [OVERCLOCKING.md](OVERCLOCKING.md)). Controls are grouped into **section panels** — *Voltage curve*
-(left), *Power & clocks*, *Memory*, and *Thermal* (right) — each with a header **ⓘ** describing the
+(left), *Power & clocks*, *Experimental PCODE limits*, *Memory*, and *Thermal* (right) — each with a header **ⓘ** describing the
 group, and every row has its own hoverable **ⓘ** icon with a full description. It shows the GPU's
 **voltage-frequency curve** as a graph
 (X = frequency step, idle → max; Y = voltage in mV): stock is dashed, your preview is the solid
@@ -108,6 +108,10 @@ accent highlight when it differs from what's on the card:
 - **Voltage limit** — a ceiling on the curve's peak voltage; the applied curve (and the graph) is
   clamped here. A safety cap on how high voltage can go.
 - **Power limit** — board power cap (TDP) in watts (via `xe-gpu-tune`).
+- **Experimental PCODE limits** — separate frequency offset, voltage-limit, PCODE power-limit, and
+  raw power-parameter controls. These are not the ordinary hwmon power cap, are not persisted, and
+  their wider ranges are firmware-dependent. The frequency min/max slider ranges follow the live
+  hardware `rpn_freq`/`rp0_freq` values.
 - **Memory speed** — GDDR6 data rate in Gbps (a separate VRAM overclock).
 - **Temp limit** — the GPU thermal-throttle target (°C); raise it for more sustained clock, lower
   it to run cooler/quieter.

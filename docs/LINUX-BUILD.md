@@ -16,7 +16,8 @@ guide covers building and installing it on **your running kernel**.
 ## What you get
 
 * `…/hwmon/hwmonN/pwm1_enable`, `pwm1`, `pwm1_auto_pointN_{temp,pwm}` — fan curve
-* `…/tile0/gt0/oc/vf_curve`, `mem_speed`, `temp_limit` — overclock / undervolt
+* `…/tile0/gt0/oc/vf_curve`, `mem_speed`, `temp_limit`, and PCODE
+  `freq_offset`/`voltage_limit`/`power_limit` attributes — overclock / undervolt
 * `/sys/kernel/debug/dri/<N>/tile0/gt0/pcode_replay` — restricted, root-only
   PCODE mailbox replay for manual testing (see [PCODE-REPLAY.md](PCODE-REPLAY.md))
 * The GUI's **Overclock** tab appears (it's gated on `vf_curve` existing)

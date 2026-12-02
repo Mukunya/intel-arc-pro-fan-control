@@ -150,8 +150,9 @@ present pipeline, not the GPU).
 
 ## 5. The delivered toolkit
 
-- **Kernel:** `xe_gt_oc` patch adds `oc/vf_curve`, `oc/mem_speed`, `oc/temp_limit` sysfs (the VF
-  begin/write/end transaction + domains `0x17`/`0x49`). Fan patch = series 168027.
+- **Kernel:** `xe_gt_oc` patch adds `oc/vf_curve`, memory/thermal controls, plus PCODE-backed
+  frequency, voltage, and power limit attributes with commit/readback verification. Fan patch =
+  series 168027.
 - **CLI:** `xe-gpu-oc` (offset/curve/mem/temp/reset/**profile save·load·list**/boot), `xe-gpu-tune`
   (power/clock/profile), `xe-fan-curve`, `xe-gpu-stress` (fan-guarded stability test + `DRI_PRIME`
   pinning), `xe-gpu-temps`, `xe-gpu`, `xe-gpu-vramd`. All honour `ARC_GPU_BDF` for **multi-GPU**.
@@ -188,8 +189,8 @@ Adding a **B70** next to the B60 surfaced two die-specific facts — full writeu
 ## 6. Traps worth remembering
 - The `xe_gt_oc` GUI's CSS is a Python **bytes literal** (`b"""…"""`) → **ASCII only**; an em-dash or
   ✓/🔥 inside it is a `SyntaxError`. (Bit us three times.)
-- Reading `oc/mem_speed`/`oc/temp_limit` returns `-71` until a value is staged (fresh boot = hw
-  default) — the tools fall back to the stock constant for display.
+- Reading `oc/mem_speed` can return `-71` until firmware reports a staged value; sysfs now
+  propagates that error rather than displaying a guessed stock speed.
 - `FeatureTask`-style helpers that exit non-zero on success (robocopy = 1) discard their JSON.
 - On multi-GPU, `pkexec` strips the environment — pass `ARC_GPU_BDF` via `pkexec /usr/bin/env`.
 - Building the dashboard from a full `snapshot()` on the UI thread stalls ~1 s (first GPU wake +

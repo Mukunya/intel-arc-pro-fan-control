@@ -108,8 +108,9 @@ Interpretation:
   them. It is *not* a session/ordering issue (the `begin` itself is rejected) and *not* the
   documented "nothing staged yet" `-71` (the *writes* are rejected, and the B60's identical writes
   succeed with `ret=0`).
-- So the `mem_speed`/`temp_limit` values the tools report on the B70 are the **stock fallbacks** the
-  driver substitutes on read error, not live reads.
+- Earlier driver builds substituted stock constants for `mem_speed`/`temp_limit` read errors.
+  The current `mem_speed` sysfs implementation propagates the PCODE error; an unavailable value
+  must not be interpreted as a live reading.
 
 **Conclusion:** the G31 does **not** expose OC through the same late-binding opcodes as the G21. The
 capability word is the same, so this is a firmware-behaviour difference, not a capability/fusing one.

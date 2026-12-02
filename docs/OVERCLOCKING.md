@@ -116,31 +116,51 @@ Then stress-test and watch temps/clocks:
 sudo xe-gpu watch                # live dashboard
 ```
 
-## Captured B580 frequency offset (experimental)
+## Captured B580 PCODE limits (experimental)
 
-A Windows BAR0 mailbox capture from an Arc B580, labelled by its owner as the Intel tool's
-`+60 MHz` frequency-offset action, showed a write to PCODE `0x5e/6/domain 0x03` with DATA0
-`60`, followed by `0x5e/8/domain 0x03` and readback `60`. The patched driver exposes this as
-`.../gt0/oc/freq_offset`:
+The patched driver exposes read/write files below
+`/sys/bus/pci/devices/<BDF>/tile0/gt0/oc/`. They call xe's PCODE helpers, commit each write,
+and verify it with a mailbox readback. The GUI has matching controls. These settings are
+**not** saved for boot and are separate from xe's normal hwmon `power1_cap` and frequency
+controls.
+
+| Attribute | Units / mapping | Driver input range |
+|---|---|---:|
+| `freq_offset` | signed MHz; PCODE setting `0x03` | −300 to +300 |
+| `voltage_limit` | Intel-tool units; raw setting `0x0b` = round(value × 1.8) | 0–100 |
+| `mem_speed` | Mbps; setting `0x17` | 14000–24000 |
+| `power_limit` | percent; raw setting `0x30` = round(1680 × percent / 100) | 0–150 |
+| `power_param_38` | raw DATA0 for setting `0x38` | 0–10000 |
+| `power_param_78` | raw DATA0 for setting `0x78` | 0–10000 |
+| `power_param_80` | raw DATA0 for setting `0x80` | 0–10000 |
+
+For example:
 
 ```bash
-cat /sys/bus/pci/devices/<BDF>/tile0/gt0/oc/freq_offset
-echo 60 | sudo tee /sys/bus/pci/devices/<BDF>/tile0/gt0/oc/freq_offset
+OC=/sys/bus/pci/devices/<BDF>/tile0/gt0/oc
+echo 120 | sudo tee "$OC/freq_offset"
+echo 20 | sudo tee "$OC/voltage_limit"  # raw DATA0 36
+echo 19010 | sudo tee "$OC/mem_speed"
+echo 3536 | sudo tee "$OC/power_param_38"
+echo 800 | sudo tee "$OC/power_param_78"
+echo 4000 | sudo tee "$OC/power_param_80"
+echo 108 | sudo tee "$OC/power_limit"  # raw DATA0 1814
 ```
 
-Only the captured `60` MHz write is enabled. Other values (including zero) return
-`-EOPNOTSUPP`; the trace did not include a reset action or enough values to establish the valid
-range. Reads issue the captured `0x5e/5/domain 0x03` operation and return its error rather than
-guessing a default if the firmware has no staged value. This is a raw sysfs control, not wired
-into the CLI, GUI, or boot persistence. Test manually and capture reset behavior before relying
-on persistence or attempting other offsets. It has not been built or tested on a physical B580.
+The GUI's power-percent control writes all three currently displayed power parameters first,
+then writes the percentage limit. It selects the captured `0x38` value for exactly 104% and 108%
+when that field is still at zero or one of the captured values. Their values are otherwise
+independent: captures provide `(104%, 3494)` and `(108%, 3536)` for parameter `0x38`, but do not
+establish a general scaling rule. The other captured parameters are `0x78=800` and `0x80=4000`.
 
-The same capture reads the B580 VF curve with `0x5d/8/p2=0x13`; this differs from the B60
-`p2=3` read. The captured frequency-offset and VF-read paths are gated to PCI ID `8086:e20b`
-with ASRock subsystem ID `1849:6020`, matching the supplied `lspci` output. VF-curve writes
-are disabled on that exact device because the capture contains no B580 write transaction. The
-B60/B70 VF-curve path remains unchanged; other B580 board variants are not enabled by this
-capture.
+These are exploratory software bounds, not verified firmware-safe limits; firmware may reject,
+clamp, or accept a value without changing real behavior. A successful readback confirms only
+the setting value. In particular, on the user's B580 the `0x0b` write to 18 (then revert to 0)
+coincided with `power1_cap` and its interval reading as zero. The cause is unknown; do not
+interpret it as proof of a power-cap bypass. Zero for `power_limit` may disable the override.
+Do not run voltage tests under load, and inspect both sysfs readbacks and kernel logs after each
+change. A failed operation may have applied earlier stages; these controls are not persistent.
+The GUI's Reset button does not alter these experimental PCODE attributes.
 
 ## Safety
 

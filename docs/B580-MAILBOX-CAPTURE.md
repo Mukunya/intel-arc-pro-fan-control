@@ -69,37 +69,31 @@ are:
 
 ## Implemented behavior and limits
 
-The kernel adds `oc/freq_offset`, gated to the exact reported PCI identity
-`8086:e20b`, subsystem `1849:6020`:
+The patched driver exposes mailbox-backed `freq_offset`, `voltage_limit`, `power_limit`,
+`power_param_38`, `power_param_78`, and `power_param_80` files in `.../gt0/oc/`; `mem_speed`
+is also available there. Writes use xe's PCODE helpers, commit the setting, and verify it by
+reading it back. Frequency writes refresh xe's cached RP0 so the regular `max_freq` control can
+follow a changed hardware limit. The GUI exposes these settings separately from hwmon power cap
+and VF-curve voltage controls. They are not persisted across boot.
 
-- Reading uses the captured `0x5e/5/3` operation and propagates errors (no guessed stock value).
-- Writing accepts only `60`. Before the captured `0x5e/6/3` write and `0x5e/8/3` commit, it
-  replays the Apply preamble present in the later captures: `0x5f/4` with DATA0=1, `0x5f/3`,
-  then 86 `0x5d/8/0x13` indexed reads. This is an observed sequence, not proof that the preamble
-  is required; the write plus preamble has not yet been tested on hardware.
-- All other values, including `0`, return `-EOPNOTSUPP`.
-- On that exact device/subsystem pair, VF-curve reads use captured `0x5d/8/0x13`; VF writes return
-  `-EOPNOTSUPP`. Memory-speed and temperature-limit reads/writes also return
-  `-EOPNOTSUPP` rather than trying the B60/B70 transaction paths.
+The driver accepts frequency offsets −300..+300 MHz, voltage UI units 0..100 (raw DATA0 is
+round(value × 1.8)), power 0..150% (raw DATA0 is round(1680 × percent / 100)), and raw power
+parameters 0..10000. Memory speed remains bounded to 14000..24000 Mbps. Those wider software
+bounds are not validated firmware-safe ranges. The captures directly establish only the example
+values listed above; PCODE may reject or clamp other values.
 
-The user tested the original write/commit-only implementation on the B580: `freq_offset` accepted
-and read back `60`, but Linux still reported `max_freq` and `rp0_freq` at 2850 MHz, while Windows
-reportedly reached 2910 MHz with the same setting. The implementation now replays the captured
-Apply preamble to investigate that difference; the preamble-enabled version has not yet been
-hardware-tested. No GUI/CLI integration or boot persistence is added. There is no captured
-frequency-reset transaction or alternate offset value.
+The voltage setting was tested on the user's card: raw value 18 read back after writing UI value
+10, and raw zero read back after reverting to UI value 0. During that test `power1_cap` and its
+interval later read as zero; the cause remains unknown. Do not infer a bypass or assume the
+voltage operation is isolated from power-limit state.
 
 ## Hardware test plan
 
 1. Read-only: confirm `lspci -nn` reports `8086:e20b`; inspect `rp0_freq`, `max_freq`,
-   `cur_freq`, `act_freq`, and throttle-reason files. This checkout does not expose a
-   capability-probe sysfs file, and the capture contains no `0x5c` transaction; do not probe it
-   under the capture-only opcode constraint.
-2. The captured `60` value has already been accepted and read back on the user's B580. Do not
-   write zero or another offset: no frequency-reset transaction was captured.
-3. This patch now replays the captured Apply preamble before the `60` write. Under a controlled
-   steady GPU load, compare `cur_freq`, `act_freq`, `max_freq`, and `rp0_freq` with the previous
-   Linux result and the Windows result. This checks whether the extra captured sequence changes
-   behavior; it does not establish a safe reset path.
-4. Capture the Intel tool's explicit reset-to-default action before implementing or attempting a
-   kernel reset sequence. Add boot persistence only after reset and cold-boot behavior are known.
+   `cur_freq`, `act_freq`, hwmon limits, and throttle-reason files.
+2. Read each PCODE sysfs attribute and check `dmesg` after every write. A successful readback
+   verifies only the stored value, not a change in GPU behavior.
+3. Change one setting at a time; keep voltage tests idle-only. Compare card/package energy
+   counter deltas under identical workloads for power experiments.
+4. The ranges are driver input bounds, not captured validity limits. Do not treat them as safe
+   maxima or enable unattended boot persistence before reset and cold-boot behavior are tested.

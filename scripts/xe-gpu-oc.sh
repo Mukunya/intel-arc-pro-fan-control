@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# xe-gpu-oc.sh - Intel Arc Pro B60/B70 (Battlemage) overclocking on Linux.
+# xe-gpu-oc.sh - Intel Arc Battlemage tuning controls for Linux.
 #
 # Controls (via the xe_gt_oc patch sysfs under <device>/tile0/gt0/oc/):
 #   * voltage-frequency curve  -> oc/vf_curve   (undervolt / overvolt)
 #   * VRAM (GDDR6) memory speed -> oc/mem_speed  (Mbps)
+#   * captured PCODE limits     -> freq/voltage/power attributes (not persisted)
 #
 # PERSISTENCE: the card resets to stock on every cold boot, so choices are saved
 # to /etc/xe-gpu-oc.conf and re-applied at boot by xe-gpu-oc.service (`... boot`).
@@ -23,6 +24,9 @@ DEV="/sys/bus/pci/devices/$GPU"
 OC="$DEV/tile0/gt0/oc/vf_curve"
 MS="$DEV/tile0/gt0/oc/mem_speed"
 TL="$DEV/tile0/gt0/oc/temp_limit"
+FO="$DEV/tile0/gt0/oc/freq_offset"
+VL="$DEV/tile0/gt0/oc/voltage_limit"
+PL="$DEV/tile0/gt0/oc/power_limit"
 NPTS=85
 VMIN=400
 VMAX=1200
@@ -43,6 +47,7 @@ need_root(){ [ "$(id -u)" -eq 0 ] || die "must run as root (sudo)"; }
 have_oc(){ [ -e "$OC" ] || die "OC interface not found ($OC) - xe_gt_oc patch not loaded?"; }
 have_mem(){ [ -e "$MS" ] || die "mem_speed interface not found ($MS) - update the xe_gt_oc patch"; }
 have_temp(){ [ -e "$TL" ] || die "temp_limit interface not found ($TL) - update the xe_gt_oc patch"; }
+have_node(){ [ -e "$1" ] || die "PCODE sysfs interface not found ($1) - update the xe_gt_oc patch"; }
 wake(){ echo on > "$DEV/power/control" 2>/dev/null || true; }
 
 read_curve(){ cat "$OC"; }
@@ -130,6 +135,49 @@ cmd_temp(){ # $1 = temperature throttle limit in degrees C, persisted
   wake; have_temp
   echo "$c" > "$TL"; persist_kv TEMP_LIMIT "$c"
   echo "temperature limit = ${c} degC, persisted."
+}
+
+cmd_freq(){ # $1 = signed frequency offset in MHz; deliberately not persisted
+  need_root
+  local mhz="$1"; [[ "$mhz" =~ ^-?[0-9]+$ ]] || die "frequency offset must be integer MHz"
+  (( mhz >= -300 && mhz <= 300 )) || die "frequency offset must be -300..300 MHz"
+  wake; have_node "$FO"
+  echo "$mhz" > "$FO"
+  echo "frequency offset = ${mhz} MHz (not persisted)."
+}
+
+cmd_voltage(){ # $1 = captured Intel-tool voltage units; raw PCODE value is 1.8x
+  need_root
+  local value="$1"; [[ "$value" =~ ^[0-9]+$ ]] || die "voltage limit must be an integer"
+  (( value >= 0 && value <= 100 )) || die "voltage limit must be 0..100 tool units"
+  wake; have_node "$VL"
+  echo "$value" > "$VL"
+  echo "voltage limit = ${value} tool units (not persisted)."
+}
+
+cmd_power_limit(){ # $1 = percent; 0x38/0x78/0x80 are independently configurable
+  need_root
+  local percent="$1"; [[ "$percent" =~ ^[0-9]+$ ]] || die "power limit must be an integer percent"
+  (( percent >= 0 && percent <= 150 )) || die "power limit must be 0..150 percent"
+  wake; have_node "$PL"
+  echo "$percent" > "$PL"
+  echo "PCODE power limit = ${percent}% (not persisted)."
+}
+
+cmd_power_param(){ # $1 = 38|78|80, $2 = raw DATA0; not persisted
+  need_root
+  local setting="$1" value="$2" node
+  [[ "$value" =~ ^[0-9]+$ ]] || die "power parameter must be an unsigned integer"
+  (( value <= 10000 )) || die "power parameter must be 0..10000"
+  case "$setting" in
+    38|0x38) node="$DEV/tile0/gt0/oc/power_param_38" ;;
+    78|0x78) node="$DEV/tile0/gt0/oc/power_param_78" ;;
+    80|0x80) node="$DEV/tile0/gt0/oc/power_param_80" ;;
+    *) die "power parameter setting must be 0x38, 0x78, or 0x80" ;;
+  esac
+  wake; have_node "$node"
+  echo "$value" > "$node"
+  echo "PCODE power parameter ${setting} = ${value} (not persisted)."
 }
 
 cmd_reset(){
@@ -255,7 +303,7 @@ cmd_status(){
 }
 
 usage(){ cat <<EOF
-xe-gpu-oc.sh - Arc Pro B60/B70 overclocking (Linux)
+xe-gpu-oc.sh - Intel Arc Battlemage tuning (Linux)
 
   read              show the VF curve (index -> mV) and memory speed
   offset <±mV> [max] set the curve to stock + offset (undervolt −, overvolt +);
@@ -264,6 +312,10 @@ xe-gpu-oc.sh - Arc Pro B60/B70 overclocking (Linux)
   curve <idx:mV>... write a full/partial custom VF curve (one transaction)
   mem <Mbps>        set VRAM (GDDR6) memory speed, e.g. 'mem 20000' = 20 Gbps
   temp <degC>       set the GPU temperature (throttle) limit, e.g. 'temp 95'
+  freq <MHz>        set the PCODE frequency offset (-300..300; not persisted)
+  voltage <units>   set PCODE voltage limit (0..100 tool units; not persisted)
+  power-limit <pct> set PCODE power limit (0..150%; 0 may disable; not persisted)
+  power-param <s> <raw>  set PCODE power parameter 0x38/0x78/0x80 (0..10000)
   reset             restore stock curve + memory speed + temp limit
   profile save <n>  save the current OC (voltage/memory/temp) as a named profile
   profile load <n>  apply a saved profile
@@ -283,6 +335,10 @@ case "${1:-}" in
   curve)  shift; cmd_curve "$@" ;;
   mem)    cmd_mem "${2:?Mbps required}" ;;
   temp)   cmd_temp "${2:?degC required}" ;;
+  freq)   cmd_freq "${2:?MHz required}" ;;
+  voltage) cmd_voltage "${2:?tool units required}" ;;
+  power-limit) cmd_power_limit "${2:?percent required}" ;;
+  power-param) cmd_power_param "${2:?setting required}" "${3:?raw value required}" ;;
   reset)  cmd_reset ;;
   profile) shift; cmd_profile "$@" ;;
   boot)   cmd_boot ;;
