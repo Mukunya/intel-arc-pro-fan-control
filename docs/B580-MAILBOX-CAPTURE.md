@@ -76,11 +76,12 @@ reading it back. Frequency writes refresh xe's cached RP0 so the regular `max_fr
 follow a changed hardware limit. The GUI exposes these settings separately from hwmon power cap
 and VF-curve voltage controls. They are not persisted across boot.
 
-The driver accepts frequency offsets −300..+300 MHz, voltage UI units 0..100 (raw DATA0 is
-round(value × 1.8)), power 0..150% (raw DATA0 is round(1680 × percent / 100)), and raw power
-parameters 0..10000. Memory speed remains bounded to 14000..24000 Mbps. Those wider software
-bounds are not validated firmware-safe ranges. The captures directly establish only the example
-values listed above; PCODE may reject or clamp other values.
+The driver accepts frequency offsets 0..1500 MHz, voltage UI units 0..100 (raw DATA0 is
+round(value × 1.8)), power 0..108% (raw DATA0 is round(1680 × percent / 100)), and raw power
+parameters 0..10000. The user reports that PCODE returns a protocol error for power values above
+108%. Memory speed remains bounded to 14000..24000 Mbps. These bounds are not a guarantee of
+firmware acceptance or safe operation; the captures directly establish only the example values
+listed above.
 
 The voltage setting was tested on the user's card: raw value 18 read back after writing UI value
 10, and raw zero read back after reverting to UI value 0. During that test `power1_cap` and its

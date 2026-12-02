@@ -1338,14 +1338,14 @@ class VoltageCurveView(Gtk.Box):
             pcode_grid = Gtk.Grid(column_spacing=12, row_spacing=10)
             self.pcode_fields = {}
             specs = (
-                ("freq_offset", "Frequency offset", -300, 300, 1, 0, "MHz",
-                 "Signed PCODE offset. Captured tests used +60 and +120 MHz; other values "
+                ("freq_offset", "Frequency offset", 0, 1500, 1, 0, "MHz",
+                 "PCODE frequency offset. Captured tests used +60 and +120 MHz; high offsets "
                  "are firmware-dependent."),
                 ("voltage_limit", "Voltage limit", 0, 100, 1, 0, "tool units",
                  "Intel-tool units; the driver maps this to raw DATA0 using 1.8 × value. "
                  "This is not the VF-curve voltage ceiling. Prior B580 testing coincided with "
                  "hwmon power1_cap becoming zero; cause unknown. Test at idle and check readbacks."),
-                ("power_limit", "PCODE power limit", 0, 150, 1, 100, "%",
+                ("power_limit", "PCODE power limit", 0, 108, 1, 100, "%",
                  "Maps to DATA0 = round(1680 × percent / 100). Zero may disable the override."),
                 ("power_param_38", "Power parameter 0x38", 0, 10000, 1, 3494, "raw",
                  "Raw DATA0 parameter. Captured values include 3494 and 3536."),

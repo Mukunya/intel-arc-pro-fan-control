@@ -137,10 +137,10 @@ cmd_temp(){ # $1 = temperature throttle limit in degrees C, persisted
   echo "temperature limit = ${c} degC, persisted."
 }
 
-cmd_freq(){ # $1 = signed frequency offset in MHz; deliberately not persisted
+cmd_freq(){ # $1 = frequency offset in MHz; deliberately not persisted
   need_root
-  local mhz="$1"; [[ "$mhz" =~ ^-?[0-9]+$ ]] || die "frequency offset must be integer MHz"
-  (( mhz >= -300 && mhz <= 300 )) || die "frequency offset must be -300..300 MHz"
+  local mhz="$1"; [[ "$mhz" =~ ^[0-9]+$ ]] || die "frequency offset must be integer MHz"
+  (( mhz <= 1500 )) || die "frequency offset must be 0..1500 MHz"
   wake; have_node "$FO"
   echo "$mhz" > "$FO"
   echo "frequency offset = ${mhz} MHz (not persisted)."
@@ -158,7 +158,7 @@ cmd_voltage(){ # $1 = captured Intel-tool voltage units; raw PCODE value is 1.8x
 cmd_power_limit(){ # $1 = percent; 0x38/0x78/0x80 are independently configurable
   need_root
   local percent="$1"; [[ "$percent" =~ ^[0-9]+$ ]] || die "power limit must be an integer percent"
-  (( percent >= 0 && percent <= 150 )) || die "power limit must be 0..150 percent"
+  (( percent >= 0 && percent <= 108 )) || die "power limit must be 0..108 percent"
   wake; have_node "$PL"
   echo "$percent" > "$PL"
   echo "PCODE power limit = ${percent}% (not persisted)."
@@ -312,9 +312,9 @@ xe-gpu-oc.sh - Intel Arc Battlemage tuning (Linux)
   curve <idx:mV>... write a full/partial custom VF curve (one transaction)
   mem <Mbps>        set VRAM (GDDR6) memory speed, e.g. 'mem 20000' = 20 Gbps
   temp <degC>       set the GPU temperature (throttle) limit, e.g. 'temp 95'
-  freq <MHz>        set the PCODE frequency offset (-300..300; not persisted)
+  freq <MHz>        set the PCODE frequency offset (0..1500; not persisted)
   voltage <units>   set PCODE voltage limit (0..100 tool units; not persisted)
-  power-limit <pct> set PCODE power limit (0..150%; 0 may disable; not persisted)
+  power-limit <pct> set PCODE power limit (0..108%; 0 may disable; not persisted)
   power-param <s> <raw>  set PCODE power parameter 0x38/0x78/0x80 (0..10000)
   reset             restore stock curve + memory speed + temp limit
   profile save <n>  save the current OC (voltage/memory/temp) as a named profile

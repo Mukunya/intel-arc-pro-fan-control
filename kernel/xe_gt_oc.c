@@ -90,12 +90,12 @@
 #define OC_TEMP_STOCK_C		100	/* default throttle target */
 
 /* Battlemage late-binding settings exposed by the B580 captures. */
-#define OC_FREQ_OFFSET_MIN_MHZ	-300
-#define OC_FREQ_OFFSET_MAX_MHZ	300
+#define OC_FREQ_OFFSET_MIN_MHZ	0
+#define OC_FREQ_OFFSET_MAX_MHZ	1500
 #define OC_VOLTAGE_LIMIT_MIN	0
 #define OC_VOLTAGE_LIMIT_MAX	100
 #define OC_POWER_LIMIT_MIN_PCT	0
-#define OC_POWER_LIMIT_MAX_PCT	150
+#define OC_POWER_LIMIT_MAX_PCT	108
 #define OC_POWER_PARAM_MAX	10000
 
 #define OC_REPLAY_READY		((u32)BIT(31))

@@ -126,10 +126,10 @@ controls.
 
 | Attribute | Units / mapping | Driver input range |
 |---|---|---:|
-| `freq_offset` | signed MHz; PCODE setting `0x03` | −300 to +300 |
+| `freq_offset` | MHz; PCODE setting `0x03` | 0–1500 |
 | `voltage_limit` | Intel-tool units; raw setting `0x0b` = round(value × 1.8) | 0–100 |
 | `mem_speed` | Mbps; setting `0x17` | 14000–24000 |
-| `power_limit` | percent; raw setting `0x30` = round(1680 × percent / 100) | 0–150 |
+| `power_limit` | percent; raw setting `0x30` = round(1680 × percent / 100) | 0–108 |
 | `power_param_38` | raw DATA0 for setting `0x38` | 0–10000 |
 | `power_param_78` | raw DATA0 for setting `0x78` | 0–10000 |
 | `power_param_80` | raw DATA0 for setting `0x80` | 0–10000 |
