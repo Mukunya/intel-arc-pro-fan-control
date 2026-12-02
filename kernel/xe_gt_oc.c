@@ -48,11 +48,15 @@
 #include <drm/drm_managed.h>
 #include <drm/drm_print.h>
 
+#include "regs/xe_regs.h"
 #include "xe_gt_oc.h"
 #include "xe_gt.h"
 #include "xe_gt_sysfs.h"
 #include "xe_gt_types.h"
 #include "xe_device.h"
+#include "xe_force_wake.h"
+#include "xe_guc_pc.h"
+#include "xe_mmio.h"
 #include "xe_pm.h"
 #include "xe_tile.h"
 #include "xe_pcode.h"
@@ -285,6 +289,25 @@ static int oc_pcode_replay_read(struct xe_gt *gt, u32 command, u32 data0)
 	return ret;
 }
 
+static int oc_pcode_replay_rp0(struct xe_gt *gt)
+{
+	struct xe_device *xe = gt_to_xe(gt);
+	u32 reg, ratio;
+
+	CLASS(xe_force_wake, fw_ref)(gt_to_fw(gt), XE_FW_GT);
+	if (!xe_force_wake_ref_has_domain(fw_ref.domains, XE_FW_GT))
+		return -ETIMEDOUT;
+
+	reg = xe_mmio_read32(&gt->mmio, MTL_RP_STATE_CAP);
+	ratio = FIELD_GET(MTL_RP0_CAP_MASK, reg);
+	drm_info(&xe->drm,
+		 "pcode_replay rp0 reg=0x%08x ratio=%u live_mhz=%u cached_mhz=%u\n",
+		 reg, ratio, DIV_ROUND_CLOSEST(ratio * 50, 3),
+		 xe_guc_pc_get_rp0_freq(&gt->uc.guc.pc));
+
+	return 0;
+}
+
 static bool oc_pcode_replay_read_allowed(u32 command, u32 data0)
 {
 	if (command == OC_REPLAY_WORD(0x5f, 0x4, 0x0))
@@ -420,7 +443,10 @@ static ssize_t oc_pcode_replay_write(struct file *file,
 
 	fields = sscanf(input, "%7s %x %x %c", operation, &command, &value,
 			&extra);
-	if (!strcmp(operation, "read") && fields == 3) {
+	if (!strcmp(operation, "rp0") && fields == 1) {
+		guard(xe_pm_runtime)(xe);
+		ret = oc_pcode_replay_rp0(gt);
+	} else if (!strcmp(operation, "read") && fields == 3) {
 		if (!oc_pcode_replay_read_allowed(command, value))
 			return -EINVAL;
 		guard(xe_pm_runtime)(xe);

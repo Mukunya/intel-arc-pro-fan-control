@@ -38,10 +38,16 @@ sudo dmesg --follow | grep --line-buffered pcode_replay
 Each invocation accepts one request:
 
 ```sh
+printf '%s\n' 'rp0' | sudo tee "$DBG" >/dev/null
 printf '%s\n' 'read 0x8000045f 1' | sudo tee "$DBG" >/dev/null
 printf '%s\n' 'read 0x8000035f 0' | sudo tee "$DBG" >/dev/null
 printf '%s\n' 'read 0x8013085d 0' | sudo tee "$DBG" >/dev/null
 ```
+
+The `rp0` diagnostic is read-only. It logs the raw `MTL_RP_STATE_CAP` value,
+the decoded live RP0 MHz, and the cached RP0 MHz xe uses for its frequency
+sysfs ceiling. It uses xe's forcewake and MMIO accessors; it does not access
+BAR0 from userspace.
 
 Read table indices `0` through `85` one at a time. The table replies should
 follow the captured `0x24200 + index` style. Then read current values:
