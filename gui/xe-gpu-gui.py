@@ -11,7 +11,8 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Gtk, Adw, GLib, Gio, Gdk  # noqa: E402
 
-REFRESH_SECONDS = 2
+REFRESH_INTERVAL_MS = 500
+VRAM_TEMP_REFRESH_MS = 2000
 TMIN, TMAX = 20, 100          # curve editor temperature axis (°C)
 MAX_POINTS = 10
 
@@ -256,11 +257,12 @@ class XeGpu:
             (vram if lbl.startswith("vram_ch_") else mains).append({"label": lbl})
         return {"clocks": {"rp0": rp0}, "mains": mains, "vram": vram, "vmem": self.vram()}
 
-    def snapshot(self):
-        # one full read of everything — call this OFF the main thread
+    def snapshot(self, include_vram_temps=True):
+        # Read frequently changing metrics without optional per-channel sensors if requested.
         return {"id": self.identity(), "clocks": self.clocks(), "power": self.power(),
                 "fan": self.fan(), "mains": self.temps_where(False),
-                "vram": self.temps_where(True), "energy": self.energy_uj(),
+                "vram": self.temps_where(True) if include_vram_temps else [],
+                "energy": self.energy_uj(),
                 "energy2": self.energy2_uj(), "throttle_flags": self.throttle_flags(),
                 "profile": self.power_profile(), "vmem": self.vram()}
 
@@ -2580,14 +2582,23 @@ class Window(Adw.ApplicationWindow):
             p3.set_icon_name("power-profile-performance-symbolic")
 
         self._reading = False
+        self._vram_temp_reading = False
+        self._main_temp_cache = []
+        self._vram_temp_cache = []
         self._tick()              # first async snapshot
-        self._tick_id = GLib.timeout_add_seconds(REFRESH_SECONDS, self._tick)
+        self._vram_temp_tick()
+        self._tick_id = GLib.timeout_add(REFRESH_INTERVAL_MS, self._tick)
+        self._vram_temp_tick_id = GLib.timeout_add(
+            VRAM_TEMP_REFRESH_MS, self._vram_temp_tick)
 
     def _on_gpu_change(self, dd, _):
         i = dd.get_selected()
         if 0 <= i < len(self.gpus):
             self.gpu = XeGpu(self.gpus[i]["card"])
+            self._main_temp_cache = []
+            self._vram_temp_cache = []
             self._build_content()
+            self._vram_temp_tick()
             self.toast(f"Now controlling {self.gpus[i]['label']} ({self.gpus[i]['id']})")
 
     def toast(self, msg, ms=2500):
@@ -2827,12 +2838,49 @@ class Window(Adw.ApplicationWindow):
 
         def work():
             try:
-                data = self.gpu.snapshot()
+                data = self.gpu.snapshot(include_vram_temps=False)
             except Exception:
                 data = None
             GLib.idle_add(self._apply, data)
         threading.Thread(target=work, daemon=True).start()
         return True
+
+    def _vram_temp_tick(self):
+        if not getattr(self, "gpu", None) or self._vram_temp_reading:
+            return True
+        self._vram_temp_reading = True
+        gpu = self.gpu
+
+        def work():
+            try:
+                temps = gpu.temps_where(True)
+            except Exception:
+                temps = None
+            GLib.idle_add(self._apply_vram_temps, gpu, temps)
+        threading.Thread(target=work, daemon=True).start()
+        return True
+
+    def _apply_vram_temps(self, gpu, temps):
+        self._vram_temp_reading = False
+        if gpu is not self.gpu or temps is None:
+            return False
+        self._vram_temp_cache = temps
+        temp_by_label = {t["label"]: t for t in temps}
+        temp_by_label.update({t["label"]: t for t in self._main_temp_cache})
+        hottest = max((t["c"] for t in temp_by_label.values()), default=None)
+        data = {"temp_by_label": temp_by_label, "_hottest": hottest}
+        for metric in self.metrics:
+            if metric.section != "temps" or not metric.id.startswith("temp_vram_ch_"):
+                continue
+            tile = self.tiles.get(metric.id)
+            if tile is None or not self.visible.get(metric.id):
+                continue
+            result = metric.compute(data)
+            tile.update(result.get("text", "—"),
+                        spark_val=result.get("val") if metric.spark else None,
+                        rgb=result.get("rgb"), state=result.get("state"),
+                        sub=result.get("sub"))
+        return False
 
     def _power_draw(self, key, energy_uj):
         # live watts from the cumulative energy counter's delta over wall time (per rail)
@@ -2852,8 +2900,10 @@ class Window(Adw.ApplicationWindow):
         self._reading = False
         if not data:
             return False
+        self._main_temp_cache = data["mains"]
         data["draw_card"] = self._power_draw("card", data.get("energy"))
         data["draw_pkg"] = self._power_draw("pkg", data.get("energy2"))
+        data["vram"] = self._vram_temp_cache
         data["temp_by_label"] = {t["label"]: t for t in data["mains"] + data["vram"]}
         # --- Specifications (fixed values) ---
         ident = data["id"]; pw = data["power"]; cl = data["clocks"]; prof = data.get("profile") or {}
@@ -2879,6 +2929,8 @@ class Window(Adw.ApplicationWindow):
         # --- Metrics + Temperatures (one unified pass; temps are metrics too) ---
         data["_hottest"] = max((t["c"] for t in data["mains"] + data["vram"]), default=None)
         for m in self.metrics:
+            if m.section == "temps" and m.id.startswith("temp_vram_ch_"):
+                continue
             tile = self.tiles.get(m.id)
             if tile is None or not self.visible.get(m.id):
                 continue
@@ -2901,10 +2953,10 @@ class Window(Adw.ApplicationWindow):
 class App(Adw.Application):
     def __init__(self):
         super().__init__(application_id="dev.exzile.XeGpuDashboard",
-                         flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
+                         flags=Gio.ApplicationFlags.NON_UNIQUE)
 
     def do_activate(self):
-        (self.props.active_window or Window(self)).present()
+        Window(self).present()
 
 
 if __name__ == "__main__":

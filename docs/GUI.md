@@ -83,8 +83,9 @@ profile into the sliders (offset mode): **Stock**, **Efficient** (−50 mV under
 85 °C cap), **Balanced** (−25 mV), **Performance** (+25 mV, 20 Gbps VRAM). Nothing is written until
 you press Apply, so a preset is a safe starting point you can then fine-tune.
 
-**Live telemetry** — the top strip shows the current **clock · temp · fan RPM**, refreshed every
-2 s, so you can watch the effect of an Apply (or a stability test) without leaving the tab.
+**Live telemetry** — fast dashboard stats and the top strip update every 500 ms. Slower per-channel
+VRAM temperature sensors refresh every 2 s so they don't delay clocks, power, or the main sensors.
+Separate GUI launches run as independent instances; each can monitor and configure the same GPU.
 
 **Save/load your own profiles** — the top-right **Profile** dropdown plus **Save / Load / Delete**
 capture your tuned voltage/memory/temp settings under a name (`xe-gpu-oc profile …`, stored in
