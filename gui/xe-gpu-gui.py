@@ -2952,8 +2952,11 @@ class Window(Adw.ApplicationWindow):
 
 class App(Adw.Application):
     def __init__(self):
-        super().__init__(application_id="dev.exzile.XeGpuDashboard",
-                         flags=Gio.ApplicationFlags.NON_UNIQUE)
+        # A per-process ID allows independent windows while retaining normal
+        # Gtk.Application D-Bus registration for desktop authorization dialogs.
+        app_id = f"dev.exzile.XeGpuDashboard.Instance{os.getpid()}"
+        super().__init__(application_id=app_id,
+                         flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
 
     def do_activate(self):
         Window(self).present()
