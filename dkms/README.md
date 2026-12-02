@@ -32,7 +32,7 @@ VER=0.1.0
 sudo mkdir -p /usr/src/xe-arc-$VER
 sudo cp dkms/dkms.conf dkms/dkms-build.sh /usr/src/xe-arc-$VER/
 sudo cp -r patch        /usr/src/xe-arc-$VER/patch      # fan patch
-sudo cp -r kernel       /usr/src/xe-arc-$VER/kernel     # xe_gt_oc.{c,h}
+sudo cp -r kernel       /usr/src/xe-arc-$VER/kernel     # xe_gt_oc.{c,h} + RP0 patch helper
 
 sudo dkms add     xe-arc/$VER
 sudo dkms build   xe-arc/$VER

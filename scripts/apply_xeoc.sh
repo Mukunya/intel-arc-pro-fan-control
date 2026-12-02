@@ -65,6 +65,7 @@ if "xe_gt_oc_debugfs_register(gt, root);" not in source:
     source = source.replace(root, root + "\n\txe_gt_oc_debugfs_register(gt, root);\n", 1)
 path.write_text(source)
 PY
+python3 "$KDIR/patch_xe_guc_pc.py" "$XE"
 
 echo "=== 3. prepare + build (from source root so xe_gen_wa_oob host tool builds) ==="
 [ -f "/boot/config-$KREL" ] && cp "/boot/config-$KREL" "$SRC/.config"

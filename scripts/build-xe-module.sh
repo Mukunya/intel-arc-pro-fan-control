@@ -149,6 +149,7 @@ if "xe_gt_oc_debugfs_register(gt, root);" not in s:
     s = s.replace(hook, hook + "\n\txe_gt_oc_debugfs_register(gt, root);\n", 1)
 open(debugfs, "w").write(s)
 PY
+python3 "$REPO_DIR/kernel/patch_xe_guc_pc.py" "$XE"
 
 # ---------------------------------------------------------------------------
 log "5/8  Configure with the RUNNING kernel's real config (the key step)"

@@ -71,6 +71,7 @@ if "xe_gt_oc_debugfs_register(gt, root);" not in s:
     s=s.replace(hook,hook+"\n\txe_gt_oc_debugfs_register(gt, root);\n",1)
 open(debugfs,"w").write(s)
 PY
+python3 "$OCDIR/patch_xe_guc_pc.py" "$XE"
 
 # --- real config + version from the target kernel's headers ------------------
 cp "$HDR/.config" "$SRC/.config"

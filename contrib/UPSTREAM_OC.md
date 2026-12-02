@@ -21,6 +21,7 @@ the current tree so the hunk offsets match:
 # copy the two source files in
 cp /path/to/repo/kernel/xe_gt_oc.c drivers/gpu/drm/xe/
 cp /path/to/repo/kernel/xe_gt_oc.h drivers/gpu/drm/xe/
+python3 /path/to/repo/kernel/patch_xe_guc_pc.py drivers/gpu/drm/xe
 
 # wire the Makefile, xe_gt.c, and GT debugfs registration
 sed -i 's|\txe_gt_freq.o \\|\txe_gt_freq.o \\\n\txe_gt_oc.o \\|' drivers/gpu/drm/xe/Makefile
@@ -44,7 +45,8 @@ make -j"$(nproc)" M=drivers/gpu/drm/xe            # must compile clean
 ```bash
 git add drivers/gpu/drm/xe/xe_gt_oc.c drivers/gpu/drm/xe/xe_gt_oc.h \
         drivers/gpu/drm/xe/Makefile drivers/gpu/drm/xe/xe_gt.c \
-        drivers/gpu/drm/xe/xe_gt_debugfs.c
+        drivers/gpu/drm/xe/xe_gt_debugfs.c \
+        drivers/gpu/drm/xe/xe_guc_pc.c drivers/gpu/drm/xe/xe_guc_pc.h
 git commit -s        # -s adds your Signed-off-by (you are attesting the DCO)
 ```
 

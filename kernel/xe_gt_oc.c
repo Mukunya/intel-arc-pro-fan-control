@@ -421,6 +421,22 @@ static int oc_pcode_replay_set(struct xe_gt *gt, u32 setting, u32 value)
 	if (ret)
 		drm_err(&xe->drm, "pcode_replay setting 0x%x failed: %d\n",
 			setting, ret);
+	else if (setting == 0x03) {
+		ret = xe_guc_pc_refresh_rp0_freq(&gt->uc.guc.pc);
+		if (ret) {
+			drm_err(&xe->drm,
+				"pcode_replay frequency offset applied but RP0 refresh failed: %d\n",
+				ret);
+			return ret;
+		}
+
+		ret = oc_pcode_replay_rp0(gt);
+		if (ret) {
+			drm_err(&xe->drm, "pcode_replay RP0 diagnostic failed: %d\n",
+				ret);
+			return ret;
+		}
+	}
 
 	return ret;
 }

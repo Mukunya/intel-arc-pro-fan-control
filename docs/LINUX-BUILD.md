@@ -82,6 +82,8 @@ sudo tar -xf /usr/src/linux-source-$BASE/linux-source-$BASE.tar.* -C /usr/src/xe
 
 # 3. apply the OC feature (copy impl + build/debugfs hooks)
 sudo cp /path/to/repo/kernel/xe_gt_oc.{c,h} "$XE/"
+#   run `/path/to/repo/kernel/patch_xe_guc_pc.py "$XE"` to add the guarded
+#   Battlemage RP0 refresh used after frequency-offset writes.
 #   Makefile:  add `xe_gt_oc.o \` next to `xe_gt_freq.o \`
 #   xe_gt.c:   add `#include "xe_gt_oc.h"` and, in xe_gt_init(), an
 #              `xe_gt_oc_init(gt)` call right after the xe_gt_freq_init() block.

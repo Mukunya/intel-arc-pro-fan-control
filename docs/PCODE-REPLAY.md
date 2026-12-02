@@ -76,17 +76,38 @@ Accepted writes are intentionally limited to:
 
 | Setting | Accepted values |
 |---|---|
-| `0x03` frequency | `60`, `120`, `0xffffffc4` (-60), `0` |
-| `0x30` power | `1747` (104%), `1814` (108%), `0` |
-| `0x17` memory | `19010`, `0` |
-| `0x0b` voltage | `18`, `0` |
+| `0x03` frequency | `0x3c` (60), `0x78` (120), `0xffffffc4` (-60), `0` |
+| `0x30` power | `0x6d3` (1747, 104%), `0x716` (1814, 108%), `0` |
+| `0x17` memory | `0x4a42` (19010), `0` |
+| `0x0b` voltage | `0x12` (18), `0` |
 | `0x38`, `0x78`, `0x80` power parameters | `0` only, to test clearing each staged parameter |
+
+The setting and value fields are parsed as hexadecimal, whether or not they
+have a `0x` prefix.
 
 For example, one request at a time:
 
 ```sh
-printf '%s\n' 'set 0x03 60' | sudo tee "$DBG" >/dev/null
+printf '%s\n' 'set 0x03 0x3c' | sudo tee "$DBG" >/dev/null
 ```
+
+After a frequency-offset set/commit/readback succeeds, the driver rereads live
+Battlemage RP0 and refreshes the cached bound used by `max_freq`. It logs the
+live and cached values. It does not raise the current maximum request
+automatically; read the updated RP0 and explicitly set `max_freq` to that value:
+
+```sh
+GT=$(find /sys/class/drm/card*/device/tile0/gt0/freq0 -type d -print -quit)
+cat "$GT/rp0_freq"
+cat "$GT/max_freq"
+cat "$GT/rp0_freq" | sudo tee "$GT/max_freq"
+```
+
+When the frequency offset is set to zero, the driver refreshes RP0 again. If
+the ceiling has fallen, it lowers active min/max requests above the new bound
+before updating the cached value. If refresh fails, the PCODE transaction may
+already have applied; check the logged live and cached RP0 rather than assuming
+the setting was rolled back.
 
 Follow the controlled test order from the hardware test plan: frequency under
 steady load, then power under the same conditions, memory while idle, and

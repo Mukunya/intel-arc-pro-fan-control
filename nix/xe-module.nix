@@ -152,6 +152,8 @@ stdenv.mkDerivation {
     hwmon.write_text(source)
     PY
 
+    ${python3}/bin/python3 ${../kernel/patch_xe_guc_pc.py} "$xeDir"
+
     grep -q 'pwm1_auto_point1_pwm' "$xeDir/xe_hwmon.c" \
       || { echo "fan patch did not add the expected xe hwmon interface" >&2; exit 1; }
     test -s "$xeDir/xe_gt_oc.h"
