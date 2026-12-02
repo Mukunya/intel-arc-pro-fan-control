@@ -94,6 +94,8 @@
 #define OC_MBOX_FREQ_OFFSET_READ	PCODE_MBOX(0x5e, 0x5, OC_FREQ_OFFSET_DOMAIN)
 #define OC_MBOX_FREQ_OFFSET_SET		PCODE_MBOX(0x5e, 0x6, OC_FREQ_OFFSET_DOMAIN)
 #define OC_MBOX_FREQ_OFFSET_COMMIT	PCODE_MBOX(0x5e, 0x8, OC_FREQ_OFFSET_DOMAIN)
+#define OC_B580_APPLY_BEGIN		PCODE_MBOX(0x5f, 0x4, 0x0)
+#define OC_B580_APPLY_SETUP		PCODE_MBOX(0x5f, 0x3, 0x0)
 #define OC_FREQ_OFFSET_CAPTURED_MHZ	60
 
 static struct xe_device *oc_kobj_to_xe(struct kobject *kobj)
@@ -325,8 +327,8 @@ static ssize_t freq_offset_store(struct kobject *kobj, struct kobj_attribute *at
 {
 	struct xe_device *xe = oc_kobj_to_xe(kobj);
 	struct xe_tile *tile = xe_device_get_root_tile(xe);
-	u32 mhz, c0 = 0, c1 = 0;
-	int ret;
+	u32 mhz, c0 = 0, c1 = 0, val = 0, val1 = 0;
+	int i, ret;
 
 	if (!oc_is_b580(xe))
 		return -EOPNOTSUPP;
@@ -338,6 +340,22 @@ static ssize_t freq_offset_store(struct kobject *kobj, struct kobj_attribute *at
 		return -EOPNOTSUPP;
 
 	guard(xe_pm_runtime)(xe);
+
+	ret = xe_pcode_write64_timeout(tile, OC_B580_APPLY_BEGIN, 1, 0, 1);
+	if (ret)
+		return ret;
+
+	ret = xe_pcode_read(tile, OC_B580_APPLY_SETUP, &val, &val1);
+	if (ret)
+		return ret;
+
+	for (i = 0; i < OC_VF_NPTS; i++) {
+		val = i;
+		val1 = 0;
+		ret = xe_pcode_read(tile, OC_B580_MBOX_READ, &val, &val1);
+		if (ret)
+			return ret;
+	}
 
 	ret = xe_pcode_write64_timeout(tile, OC_MBOX_FREQ_OFFSET_SET, mhz, 0, 1);
 	if (ret)
