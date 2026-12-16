@@ -37,6 +37,7 @@
 
 #include <linux/cleanup.h>
 #include <linux/bitops.h>
+#include <linux/delay.h>
 #include <linux/debugfs.h>
 #include <linux/fs.h>
 #include <linux/kernel.h>
@@ -184,12 +185,26 @@ static int oc_pcode_setting_write_once(struct xe_gt *gt, u8 setting, u32 value)
 	return 0;
 }
 
-/* Issue OC writes twice, ignoring any error on the first attempt (cold-boot
- * PCODE initialization can reject the very first write and accept the second). */
+/* Cold-boot PCODE initialization can reject an early write or delay readback. */
 static int oc_pcode_setting_write(struct xe_gt *gt, u8 setting, u32 value)
 {
-	(void)oc_pcode_setting_write_once(gt, setting, value);
-	return oc_pcode_setting_write_once(gt, setting, value);
+	u32 readback;
+	int attempt, ret;
+
+	for (attempt = 0; attempt < 3; attempt++) {
+		ret = oc_pcode_setting_write_once(gt, setting, value);
+		if (!ret)
+			return 0;
+
+		if (!oc_pcode_setting_read(gt, setting, &readback) &&
+		    readback == value)
+			return 0;
+
+		if (attempt < 2)
+			usleep_range(1000, 2000);
+	}
+
+	return ret;
 }
 
 static ssize_t vf_curve_show(struct kobject *kobj, struct kobj_attribute *attr,
@@ -405,7 +420,17 @@ static ssize_t voltage_limit_store(struct kobject *kobj, struct kobj_attribute *
 		return ret;
 
 	ret = oc_pcode_setting_write(gt, 0x0b, value);
-	return ret ? ret : count;
+	if (ret)
+		return ret;
+
+	ret = xe_guc_pc_refresh_rp0_freq(&gt->uc.guc.pc);
+	if (ret) {
+		drm_err(&xe->drm,
+			"voltage limit applied but RP0 refresh failed: %d\n", ret);
+		return ret;
+	}
+
+	return count;
 }
 
 static ssize_t power_limit_show(struct kobject *kobj, struct kobj_attribute *attr,

@@ -1338,8 +1338,7 @@ class VoltageCurveView(Gtk.Box):
             pcode_sec = card(
                 "Experimental PCODE limits",
                 "Direct mailbox-backed settings, separate from the xe hwmon cap and VF-curve "
-                "controls. Writes are not persisted across reboot. Power parameters are raw "
-                "DATA0 values; their relationship to the percentage setting is not fully known.")
+                "controls. Writes are not persisted across reboot.")
             pcode_grid = Gtk.Grid(column_spacing=12, row_spacing=10)
             self.pcode_fields = {}
             specs = (
@@ -1351,18 +1350,11 @@ class VoltageCurveView(Gtk.Box):
                  "This is not the VF-curve voltage ceiling."),
                 ("power_limit", "PCODE power limit", 0, 108, 1, 100, "%",
                  "Maps to DATA0 = round(1680 × percent / 100). Zero may disable the override."),
-                ("power_param_38", "Power parameter 0x38", 0, 10000, 1, 3494, "raw",
-                 "Raw DATA0 parameter. Captured values include 3494 and 3536."),
-                ("power_param_78", "Power parameter 0x78", 0, 10000, 1, 800, "raw",
-                 "Raw DATA0 parameter; the capture used 800."),
-                ("power_param_80", "Power parameter 0x80", 0, 10000, 1, 4000, "raw",
-                 "Raw DATA0 parameter; the capture used 4000."),
             )
             for row, (name, label, lo, hi, step, default, unit, tip) in enumerate(specs):
-                callback = self._on_power_limit_changed if name == "power_limit" else self._on_knob
                 field = SliderField(
                     pcode_grid, row, "preferences-system-symbolic", label,
-                    lo, hi, step, default, unit, tip=tip, on_change=callback)
+                    lo, hi, step, default, unit, tip=tip, on_change=self._on_knob)
                 self.pcode_fields[name] = field
                 self.pcode_applied[name] = default
             pcode_sec.append(pcode_grid)
@@ -1474,16 +1466,6 @@ class VoltageCurveView(Gtk.Box):
 
     def _on_knob(self):
         self._hint(); self.area.queue_draw(); self._mark()
-
-    def _on_power_limit_changed(self):
-        percent = int(self.pcode_fields["power_limit"].value)
-        param = self.pcode_fields.get("power_param_38")
-        if param is not None and int(param.value) in (0, 3494, 3536):
-            if percent == 104:
-                param.value = 3494
-            elif percent == 108:
-                param.value = 3536
-        self._on_knob()
 
     # ---- live telemetry (fed by the window's 2s refresh) ----
     def set_telemetry(self, mhz, temp_c, rpm):
@@ -1802,6 +1784,18 @@ class VoltageCurveView(Gtk.Box):
     # ---- apply / reset ----
     def _apply(self, *_):
         oc_args = []; on_oks = []; labels = []
+        for name, option in (("power_limit", "--power-limit"),
+                             ("voltage_limit", "--voltage"),
+                             ("freq_offset", "--freq")):
+            field = self.pcode_fields.get(name)
+            if field is None:
+                continue
+            value = int(field.value)
+            if value != int(self.pcode_applied[name]):
+                oc_args += [option, str(value)]
+                on_oks.append(lambda name=name, value=value:
+                              self.pcode_applied.__setitem__(name, value))
+                labels.append(f"{name.replace('_', ' ')} {value}")
         if self._vf_changed():
             if self.mode == "offset" and self._vlim() >= VMAX_MV:
                 off = int(self.f_off.value)
@@ -1831,32 +1825,6 @@ class VoltageCurveView(Gtk.Box):
                 oc_args += ["--temp", str(wt)]
                 on_oks.append(lambda wt=wt: setattr(self, "temp_applied", wt))
                 labels.append(f"temp {wt}°C")
-        power_field = self.pcode_fields.get("power_limit")
-        power_changed = (power_field is not None and
-                         int(power_field.value) != int(self.pcode_applied["power_limit"]))
-        for name in ("freq_offset", "voltage_limit",
-                     "power_param_38", "power_param_78", "power_param_80"):
-            field = self.pcode_fields.get(name)
-            if field is None:
-                continue
-            value = int(field.value)
-            if value != int(self.pcode_applied[name]) or (
-                    power_changed and name.startswith("power_param_")):
-                if name == "freq_offset":
-                    oc_args += ["--freq", str(value)]
-                elif name == "voltage_limit":
-                    oc_args += ["--voltage", str(value)]
-                else:
-                    oc_args += ["--power-param", name.rsplit("_", 1)[1], str(value)]
-                on_oks.append(lambda name=name, value=value:
-                              self.pcode_applied.__setitem__(name, value))
-                labels.append(f"{name.replace('_', ' ')} {value}")
-        if power_changed:
-            value = int(power_field.value)
-            oc_args += ["--power-limit", str(value)]
-            on_oks.append(lambda value=value:
-                          self.pcode_applied.__setitem__("power_limit", value))
-            labels.append(f"PCODE power limit {value}%")
 
         tune = ["xe-gpu-tune", "set"]; tune_oks = []; tune_lbls = []
         if self.f_pow is not None and int(self.f_pow.value) != int(self.pow_applied):
