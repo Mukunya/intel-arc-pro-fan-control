@@ -7,9 +7,17 @@ all values to valid ranges, so it's safe.
 ```bash
 sudo xe-gpu-tune show
 sudo xe-gpu-tune set --power-w 150 --clk-max 2000 --clk-min 400
-sudo xe-gpu-tune reset          # hardware defaults
+sudo xe-gpu-tune reset          # reset power/min clock; preserves the max clock
 ```
 Persistent config: `/etc/xe-gpu-tune.conf` (applied at boot by `xe-gpu-tune.service`).
+Reset intentionally preserves `max_freq`; setting it to hardware `rp0` can be unstable on some
+cards.
+
+The config also accepts optional `PCODE_POWER_LIMIT` (0–108), `PCODE_VOLTAGE_LIMIT` (0–100 tool
+units), and `PCODE_FREQ_OFFSET` (0–1500 MHz). Boot applies them in that order before `CLK_MIN` and
+`CLK_MAX`, so the frequency offset can refresh RP0 before a higher max-clock setting is restored.
+These require the patched xe OC sysfs controls. Set `CLK_MAX` explicitly to your known-stable
+value; leaving it empty leaves the driver's current/default maximum in place.
 
 ## What the knobs do (Arc Pro B60 ranges shown)
 - **`--clk-min` (MHz)** — idle clock floor. Firmware default floors it at **1200 MHz** even at idle;

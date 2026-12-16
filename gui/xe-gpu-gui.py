@@ -1205,8 +1205,8 @@ class VoltageCurveView(Gtk.Box):
         top.append(self.telemetry)
         plbl = Gtk.Label(label="Profile"); plbl.add_css_class("field-label")
         top.append(plbl)
-        top.append(info_icon("Save the current voltage/memory/temp settings as a named profile, "
-                             "then load or delete saved ones. Loading applies immediately."))
+        top.append(info_icon("Save the current curve, overclock settings, memory and temperature "
+                             "as a named profile. Loading applies the saved settings immediately."))
         self.prof_names = []
         self.prof_dd = Gtk.DropDown.new_from_strings(["(none saved)"])
         self.prof_dd.set_sensitive(False)
@@ -1336,9 +1336,9 @@ class VoltageCurveView(Gtk.Box):
 
         if self.gpu.pcode_limits_available:
             pcode_sec = card(
-                "Experimental PCODE limits",
-                "Direct mailbox-backed settings, separate from the xe hwmon cap and VF-curve "
-                "controls. Writes are not persisted across reboot.")
+                "Overclock settings",
+                "Direct PCODE controls for frequency offset, voltage limit and power limit. "
+                "These values are included in saved profiles.")
             pcode_grid = Gtk.Grid(column_spacing=12, row_spacing=10)
             self.pcode_fields = {}
             specs = (
@@ -1504,7 +1504,7 @@ class VoltageCurveView(Gtk.Box):
 
     def _prof_save(self, *_):
         dlg = Adw.MessageDialog(transient_for=self.window, heading="Save profile",
-                                body="Name this overclock profile (voltage / memory / temp):")
+                                body="Name this profile (curve, overclock settings, memory and temperature):")
         entry = Gtk.Entry(placeholder_text="e.g. daily, gaming, quiet", activates_default=True)
         dlg.set_extra_child(entry)
         dlg.add_response("cancel", "Cancel")
@@ -1873,8 +1873,7 @@ class VoltageCurveView(Gtk.Box):
             self._load()
         run_priv(["xe-gpu-oc", "apply", "--reset", "--tune-reset"],
                  self.window, after_reset)
-        self.window.toast("Restoring stock curve + Linux power/clocks + memory + temp; "
-                          "experimental PCODE settings are unchanged…")
+        self.window.toast("Restoring stock curve and PCODE defaults; Linux max clock is preserved…")
 
     # ---- stability test ----
     def _loader_cands(self):
@@ -2744,7 +2743,7 @@ class Window(Adw.ApplicationWindow):
         for sp in (self.sp_pow, self.sp_min, self.sp_max):
             sp.connect("value-changed", lambda *_: self._mark_tune())
         btns = Gtk.Box(spacing=6, halign=Gtk.Align.END)
-        btns.append(icon_button("edit-undo-symbolic", "Reset power & clocks to hardware defaults",
+        btns.append(icon_button("edit-undo-symbolic", "Reset power and minimum clock; preserve max clock",
                                 self._reset_tune, label="Reset"))
         self.tune_apply = icon_button("emblem-ok-symbolic", "Apply power cap and clock limits",
                                       self.on_apply, label="Apply", css="suggested-action")
@@ -2764,7 +2763,7 @@ class Window(Adw.ApplicationWindow):
 
     def _reset_tune(self, *_):
         run_priv(["xe-gpu-tune", "reset"], self, self._after_reset)
-        self.toast("Resetting power & clocks to hardware defaults…")
+        self.toast("Resetting power and minimum clock; maximum clock is preserved…")
 
     def _after_reset(self):
         self.refresh()

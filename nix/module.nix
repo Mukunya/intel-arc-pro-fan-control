@@ -40,7 +40,7 @@ in
     };
 
     gpuTuning = {
-      enable = mkEnableOption "applying saved power and clock settings at boot";
+      enable = mkEnableOption "applying saved power, PCODE, and clock settings at boot";
       config = mkOption {
         type = types.str;
         default = builtins.readFile ../systemd/etc/xe-gpu-tune.conf;
@@ -120,7 +120,7 @@ in
       systemd.services.xe-gpu-oc = {
         description = "Re-apply Intel Arc GPU overclock settings";
         wantedBy = [ "multi-user.target" ];
-        after = [ "systemd-udev-settle.service" ];
+        after = [ "systemd-udev-settle.service" "xe-gpu-tune.service" ];
         serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;

@@ -40,7 +40,7 @@ STOCKDIR=/var/lib/xe-gpu-oc
 STOCK="$STOCKDIR/stock-curve"
 APPLIED="$STOCKDIR/applied-curve"
 CONF="${XE_GPU_OC_CONFIG:-/etc/xe-gpu-oc.conf}"
-PROFDIR="$STOCKDIR/profiles"     # saved named OC profiles (voltage/memory/temp)
+PROFDIR="$STOCKDIR/profiles"     # saved named OC profiles
 
 die(){ echo "xe-gpu-oc: $*" >&2; exit 1; }
 need_root(){ [ "$(id -u)" -eq 0 ] || die "must run as root (sudo)"; }
@@ -184,12 +184,15 @@ cmd_power_param(){ # $1 = 38|78|80, $2 = raw DATA0; not persisted
 
 cmd_reset(){
   need_root; wake; have_oc
+  [ -e "$PL" ] && cmd_power_limit 100
+  [ -e "$VL" ] && cmd_voltage 0
+  [ -e "$FO" ] && cmd_freq 0
   [ -f "$STOCK" ] && cat "$STOCK" > "$OC"
   [ -e "$MS" ] && echo "$MEM_STOCK" > "$MS" || true
   [ -e "$TL" ] && echo "$TEMP_STOCK" > "$TL" || true
   rm -f "$APPLIED"; persist_kv VOLTAGE_OFFSET 0; persist_kv VOLTAGE_MAX "$VMAX"
   persist_kv MEM_SPEED "$MEM_STOCK"; persist_kv TEMP_LIMIT "$TEMP_STOCK"
-  echo "restored stock VF curve + memory speed + temp limit (persisted state cleared)."
+  echo "restored stock VF curve + memory/temp defaults + PCODE power/voltage/frequency defaults."
 }
 
 cmd_apply(){ # batch multiple OC and tune changes under a single root invocation
@@ -279,7 +282,7 @@ cmd_boot(){ # re-apply persisted choices (xe-gpu-oc.service)
 
 prof_name_ok(){ [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]] || die "profile name: letters, digits, . _ - only"; }
 
-cmd_profile(){ # save|load|list|names|delete a named OC profile (voltage/memory/temp)
+cmd_profile(){ # save|load|list|names|delete a named OC profile
   local sub="${1:-}"; shift || true
   case "$sub" in
     list)
@@ -288,8 +291,10 @@ cmd_profile(){ # save|load|list|names|delete a named OC profile (voltage/memory/
       for f in "$PROFDIR"/*.conf; do
         [ -e "$f" ] || continue; found=1; n=$(basename "$f" .conf)
         ( . "$f" 2>/dev/null
-          printf "%-16s offset=%-7s max=%-5s mem=%-6s temp=%s\n" "$n" \
-            "${VOLTAGE_OFFSET:-0}" "${VOLTAGE_MAX:-$VMAX}" "${MEM_SPEED:-$MEM_STOCK}" "${TEMP_LIMIT:-$TEMP_STOCK}" )
+          printf "%-16s offset=%-7s max=%-5s mem=%-6s temp=%-4s freq=%-4s voltage=%-3s power=%s\n" "$n" \
+            "${VOLTAGE_OFFSET:-0}" "${VOLTAGE_MAX:-$VMAX}" "${MEM_SPEED:-$MEM_STOCK}" \
+            "${TEMP_LIMIT:-$TEMP_STOCK}" "${PCODE_FREQ_OFFSET:--}" \
+            "${PCODE_VOLTAGE_LIMIT:--}" "${PCODE_POWER_LIMIT:--}" )
       done
       [ "$found" = 1 ] || echo "(no saved profiles)"
       ;;
@@ -299,14 +304,22 @@ cmd_profile(){ # save|load|list|names|delete a named OC profile (voltage/memory/
       ;;
     save)
       need_root; local name="${1:?profile name required}"; prof_name_ok "$name"
-      [ -r "$CONF" ] || die "nothing applied yet to save (apply an OC first)"
       mkdir -p "$PROFDIR"
       local VOLTAGE_OFFSET VOLTAGE_MAX MEM_SPEED TEMP_LIMIT
-      . "$CONF" 2>/dev/null || true
+      local PCODE_FREQ_OFFSET PCODE_VOLTAGE_LIMIT PCODE_POWER_LIMIT
+      [ -r "$CONF" ] && . "$CONF" 2>/dev/null || true
+      PCODE_FREQ_OFFSET=$([ -r "$FO" ] && cat "$FO" 2>/dev/null || true)
+      PCODE_VOLTAGE_LIMIT=$([ -r "$VL" ] && cat "$VL" 2>/dev/null || true)
+      PCODE_POWER_LIMIT=$([ -r "$PL" ] && cat "$PL" 2>/dev/null || true)
       { echo "VOLTAGE_OFFSET=${VOLTAGE_OFFSET:-0}"
         echo "VOLTAGE_MAX=${VOLTAGE_MAX:-$VMAX}"
         echo "MEM_SPEED=${MEM_SPEED:-$MEM_STOCK}"
-        echo "TEMP_LIMIT=${TEMP_LIMIT:-$TEMP_STOCK}"; } > "$PROFDIR/$name.conf"
+        echo "TEMP_LIMIT=${TEMP_LIMIT:-$TEMP_STOCK}"
+        [[ "$PCODE_FREQ_OFFSET" =~ ^[0-9]+$ ]] && echo "PCODE_FREQ_OFFSET=$PCODE_FREQ_OFFSET"
+        [[ "$PCODE_VOLTAGE_LIMIT" =~ ^[0-9]+$ ]] && echo "PCODE_VOLTAGE_LIMIT=$PCODE_VOLTAGE_LIMIT"
+        [[ "$PCODE_POWER_LIMIT" =~ ^[0-9]+$ ]] && echo "PCODE_POWER_LIMIT=$PCODE_POWER_LIMIT"
+        true
+      } > "$PROFDIR/$name.conf"
       if [ "${VOLTAGE_OFFSET:-0}" = custom ] && [ -f "$APPLIED" ]; then
         cp "$APPLIED" "$PROFDIR/$name.curve"        # preserve a per-point custom curve
       else
@@ -318,8 +331,18 @@ cmd_profile(){ # save|load|list|names|delete a named OC profile (voltage/memory/
       need_root; local name="${1:?profile name required}"; prof_name_ok "$name"
       local pf="$PROFDIR/$name.conf"; [ -r "$pf" ] || die "no such profile '$name'"
       local VOLTAGE_OFFSET VOLTAGE_MAX MEM_SPEED TEMP_LIMIT
+      local PCODE_FREQ_OFFSET PCODE_VOLTAGE_LIMIT PCODE_POWER_LIMIT
       . "$pf"
       wake; have_oc; save_stock
+      if [ -e "$PL" ] && [[ "${PCODE_POWER_LIMIT:-}" =~ ^[0-9]+$ ]]; then
+        cmd_power_limit "$PCODE_POWER_LIMIT"
+      fi
+      if [ -e "$VL" ] && [[ "${PCODE_VOLTAGE_LIMIT:-}" =~ ^[0-9]+$ ]]; then
+        cmd_voltage "$PCODE_VOLTAGE_LIMIT"
+      fi
+      if [ -e "$FO" ] && [[ "${PCODE_FREQ_OFFSET:-}" =~ ^[0-9]+$ ]]; then
+        cmd_freq "$PCODE_FREQ_OFFSET"
+      fi
       if [ "${VOLTAGE_OFFSET:-0}" = custom ] && [ -f "$PROFDIR/$name.curve" ]; then
         cat "$PROFDIR/$name.curve" > "$OC"; read_curve > "$APPLIED"; persist_kv VOLTAGE_OFFSET custom
       else
@@ -362,7 +385,7 @@ xe-gpu-oc.sh - Intel Arc Battlemage tuning (Linux)
   power-limit <pct> set PCODE power limit (0..108%; 0 may disable; not persisted)
   power-param <s> <raw>  set PCODE power parameter 0x38/0x78/0x80 (0..10000)
   apply <opts...>   batch OC/tune changes in one invocation
-  reset             restore stock curve + memory speed + temp limit
+  reset             restore stock curve + memory/temp + PCODE defaults
   profile save <n>  save the current OC (voltage/memory/temp) as a named profile
   profile load <n>  apply a saved profile
   profile list      list saved profiles; 'profile delete <n>' removes one

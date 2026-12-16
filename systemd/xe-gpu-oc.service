@@ -1,6 +1,6 @@
 [Unit]
 Description=Re-apply Intel Arc (xe) GPU voltage-frequency curve overclock
-After=multi-user.target
+After=multi-user.target xe-gpu-tune.service
 Wants=multi-user.target
 
 [Service]
