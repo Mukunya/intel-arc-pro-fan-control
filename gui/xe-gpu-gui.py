@@ -1346,6 +1346,9 @@ class VoltageCurveView(Gtk.Box):
                 ("freq_offset", "Frequency offset", 0, 1500, 1, 0, "MHz",
                  "PCODE frequency offset. Captured tests used +60 and +120 MHz; high offsets "
                  "are firmware-dependent."),
+                ("voltage_limit", "Voltage limit", 0, 100, 1, 0, "tool units",
+                 "Intel-tool units; the driver maps this to raw DATA0 using 1.8 × value. "
+                 "This is not the VF-curve voltage ceiling."),
                 ("power_limit", "PCODE power limit", 0, 108, 1, 100, "%",
                  "Maps to DATA0 = round(1680 × percent / 100). Zero may disable the override."),
                 ("power_param_38", "Power parameter 0x38", 0, 10000, 1, 3494, "raw",
@@ -1831,7 +1834,7 @@ class VoltageCurveView(Gtk.Box):
         power_field = self.pcode_fields.get("power_limit")
         power_changed = (power_field is not None and
                          int(power_field.value) != int(self.pcode_applied["power_limit"]))
-        for name in ("freq_offset",
+        for name in ("freq_offset", "voltage_limit",
                      "power_param_38", "power_param_78", "power_param_80"):
             field = self.pcode_fields.get(name)
             if field is None:
@@ -1841,6 +1844,8 @@ class VoltageCurveView(Gtk.Box):
                     power_changed and name.startswith("power_param_")):
                 if name == "freq_offset":
                     oc_args += ["--freq", str(value)]
+                elif name == "voltage_limit":
+                    oc_args += ["--voltage", str(value)]
                 else:
                     oc_args += ["--power-param", name.rsplit("_", 1)[1], str(value)]
                 on_oks.append(lambda name=name, value=value:

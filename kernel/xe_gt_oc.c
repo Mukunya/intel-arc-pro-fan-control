@@ -97,6 +97,8 @@
 /* Battlemage late-binding settings exposed by the B580 captures. */
 #define OC_FREQ_OFFSET_MIN_MHZ	0
 #define OC_FREQ_OFFSET_MAX_MHZ	1500
+#define OC_VOLTAGE_LIMIT_MIN	0
+#define OC_VOLTAGE_LIMIT_MAX	100
 #define OC_POWER_LIMIT_MIN_PCT	0
 #define OC_POWER_LIMIT_MAX_PCT	108
 #define OC_POWER_PARAM_MAX	10000
@@ -362,6 +364,48 @@ static ssize_t freq_offset_store(struct kobject *kobj, struct kobj_attribute *at
 	}
 
 	return count;
+}
+
+static ssize_t voltage_limit_show(struct kobject *kobj, struct kobj_attribute *attr,
+				  char *buf)
+{
+	struct xe_device *xe = oc_kobj_to_xe(kobj);
+	struct xe_gt *gt = kobj_to_gt(kobj->parent);
+	u32 value;
+	int ret;
+
+	guard(xe_pm_runtime)(xe);
+	ret = oc_pcode_setting_read(gt, 0x0b, &value);
+	if (ret)
+		return ret;
+
+	return sysfs_emit(buf, "%u\n",
+			  DIV_ROUND_CLOSEST_ULL((u64)value * 10, 18));
+}
+
+static ssize_t voltage_limit_store(struct kobject *kobj, struct kobj_attribute *attr,
+				   const char *buf, size_t count)
+{
+	struct xe_device *xe = oc_kobj_to_xe(kobj);
+	struct xe_gt *gt = kobj_to_gt(kobj->parent);
+	struct xe_tile *tile = xe_device_get_root_tile(xe);
+	u32 value, reply = 0, val1 = 0;
+	int ui, ret;
+
+	ret = kstrtoint(buf, 0, &ui);
+	if (ret)
+		return ret;
+	if (ui < OC_VOLTAGE_LIMIT_MIN || ui > OC_VOLTAGE_LIMIT_MAX)
+		return -EINVAL;
+	value = DIV_ROUND_CLOSEST(ui * 18, 10);
+
+	guard(xe_pm_runtime)(xe);
+	ret = xe_pcode_read(tile, OC_MBOX_BEGIN, &reply, &val1);
+	if (ret)
+		return ret;
+
+	ret = oc_pcode_setting_write(gt, 0x0b, value);
+	return ret ? ret : count;
 }
 
 static ssize_t power_limit_show(struct kobject *kobj, struct kobj_attribute *attr,
@@ -721,6 +765,7 @@ static struct kobj_attribute attr_vf_curve = __ATTR_RW(vf_curve);
 static struct kobj_attribute attr_mem_speed = __ATTR_RW(mem_speed);
 static struct kobj_attribute attr_temp_limit = __ATTR_RW(temp_limit);
 static struct kobj_attribute attr_freq_offset = __ATTR_RW(freq_offset);
+static struct kobj_attribute attr_voltage_limit = __ATTR_RW(voltage_limit);
 static struct kobj_attribute attr_power_limit = __ATTR_RW(power_limit);
 static struct kobj_attribute attr_power_param_38 =
 	__ATTR(power_param_38, 0644, power_param_show, power_param_store);
@@ -738,6 +783,7 @@ static const struct attribute *oc_attrs[] = {
 
 static const struct attribute *oc_bmg_attrs[] = {
 	&attr_freq_offset.attr,
+	&attr_voltage_limit.attr,
 	&attr_power_limit.attr,
 	&attr_power_param_38.attr,
 	&attr_power_param_78.attr,

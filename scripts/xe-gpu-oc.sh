@@ -25,6 +25,7 @@ OC="$DEV/tile0/gt0/oc/vf_curve"
 MS="$DEV/tile0/gt0/oc/mem_speed"
 TL="$DEV/tile0/gt0/oc/temp_limit"
 FO="$DEV/tile0/gt0/oc/freq_offset"
+VL="$DEV/tile0/gt0/oc/voltage_limit"
 PL="$DEV/tile0/gt0/oc/power_limit"
 NPTS=86
 VMIN=400
@@ -147,6 +148,15 @@ cmd_freq(){ # $1 = frequency offset in MHz; deliberately not persisted
   echo "frequency offset = ${mhz} MHz (not persisted)."
 }
 
+cmd_voltage(){ # $1 = captured Intel-tool voltage units; raw PCODE value is 1.8x
+  need_root
+  local value="$1"; [[ "$value" =~ ^[0-9]+$ ]] || die "voltage limit must be an integer"
+  (( value >= 0 && value <= 100 )) || die "voltage limit must be 0..100 tool units"
+  wake; have_node "$VL"
+  echo "$value" > "$VL"
+  echo "voltage limit = ${value} tool units (not persisted)."
+}
+
 cmd_power_limit(){ # $1 = percent; 0x38/0x78/0x80 are independently configurable
   need_root
   local percent="$1"; [[ "$percent" =~ ^[0-9]+$ ]] || die "power limit must be an integer percent"
@@ -207,6 +217,7 @@ cmd_apply(){ # batch multiple OC and tune changes under a single root invocation
       --mem)         cmd_mem "${2:?Mbps required}"; shift 2 ;;
       --temp)        cmd_temp "${2:?degC required}"; shift 2 ;;
       --freq)        cmd_freq "${2:?MHz required}"; shift 2 ;;
+      --voltage)     cmd_voltage "${2:?tool units required}"; shift 2 ;;
       --power-param) cmd_power_param "${2:?setting required}" "${3:?raw value required}"; shift 3 ;;
       --power-limit) cmd_power_limit "${2:?percent required}"; shift 2 ;;
       --reset)       cmd_reset; shift ;;
@@ -347,6 +358,7 @@ xe-gpu-oc.sh - Intel Arc Battlemage tuning (Linux)
   mem <Mbps>        set VRAM (GDDR6) memory speed, e.g. 'mem 20000' = 20 Gbps
   temp <degC>       set the GPU temperature (throttle) limit, e.g. 'temp 95'
   freq <MHz>        set the PCODE frequency offset (0..1500; not persisted)
+  voltage <units>   set PCODE voltage limit (0..100 tool units; not persisted)
   power-limit <pct> set PCODE power limit (0..108%; 0 may disable; not persisted)
   power-param <s> <raw>  set PCODE power parameter 0x38/0x78/0x80 (0..10000)
   apply <opts...>   batch OC/tune changes in one invocation
@@ -370,6 +382,7 @@ case "${1:-}" in
   mem)    cmd_mem "${2:?Mbps required}" ;;
   temp)   cmd_temp "${2:?degC required}" ;;
   freq)   cmd_freq "${2:?MHz required}" ;;
+  voltage) cmd_voltage "${2:?tool units required}" ;;
   power-limit) cmd_power_limit "${2:?percent required}" ;;
   power-param) cmd_power_param "${2:?setting required}" "${3:?raw value required}" ;;
   apply)  shift; cmd_apply "$@" ;;
