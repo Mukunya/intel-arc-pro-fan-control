@@ -771,14 +771,17 @@ def run_priv(args, parent, after=None):
         rc = p.poll()
         if rc is None:
             return True  # still running / awaiting authorization
+        err = (p.stderr.read() or "").strip().splitlines() if p.stderr else []
+        detail = err[-1] if err else ""
         if rc == 0:
             if after:
                 after()
-        elif rc == 126:   # pkexec: authorization dismissed / not authorized
-            parent.toast("Authorization cancelled")
+        elif rc == 126:
+            parent.toast("Authorization failed" + (f": {detail}" if detail else
+                                                    " (dismissed or no authentication agent)"),
+                         ms=5000)
         else:
-            err = (p.stderr.read() or "").strip().splitlines()
-            parent.toast("Failed: " + (err[-1] if err else f"exit {rc}"))
+            parent.toast("Failed: " + (detail or f"exit {rc}"), ms=5000)
         return False
     GLib.timeout_add(250, check)
 
@@ -1343,10 +1346,6 @@ class VoltageCurveView(Gtk.Box):
                 ("freq_offset", "Frequency offset", 0, 1500, 1, 0, "MHz",
                  "PCODE frequency offset. Captured tests used +60 and +120 MHz; high offsets "
                  "are firmware-dependent."),
-                ("voltage_limit", "Voltage limit", 0, 100, 1, 0, "tool units",
-                 "Intel-tool units; the driver maps this to raw DATA0 using 1.8 × value. "
-                 "This is not the VF-curve voltage ceiling. Prior B580 testing coincided with "
-                 "hwmon power1_cap becoming zero; cause unknown. Test at idle and check readbacks."),
                 ("power_limit", "PCODE power limit", 0, 108, 1, 100, "%",
                  "Maps to DATA0 = round(1680 × percent / 100). Zero may disable the override."),
                 ("power_param_38", "Power parameter 0x38", 0, 10000, 1, 3494, "raw",
@@ -1799,26 +1798,61 @@ class VoltageCurveView(Gtk.Box):
 
     # ---- apply / reset ----
     def _apply(self, *_):
-        queue = []
+        oc_args = []; on_oks = []; labels = []
         if self._vf_changed():
             if self.mode == "offset" and self._vlim() >= VMAX_MV:
                 off = int(self.f_off.value)
-                queue.append((["xe-gpu-oc", "offset", str(off)],
-                              lambda off=off: self._vf_done(off, None),
-                              f"voltage {'+' if off > 0 else ''}{off} mV"))
+                oc_args += ["--offset", str(off)]
+                on_oks.append(lambda off=off: self._vf_done(off, None))
+                labels.append(f"voltage {'+' if off > 0 else ''}{off} mV")
             elif self.mode == "offset":
                 off = int(self.f_off.value)
-                queue.append((["xe-gpu-oc", "offset", str(off), str(self._vlim())],
-                              lambda off=off: self._vf_done(off, None),
-                              f"voltage {'+' if off > 0 else ''}{off} mV ≤{self._vlim()}"))
+                oc_args += ["--offset", str(off), "--vmax", str(self._vlim())]
+                on_oks.append(lambda off=off: self._vf_done(off, None))
+                labels.append(f"voltage {'+' if off > 0 else ''}{off} mV ≤{self._vlim()}")
             else:
                 tgt = self._target_curve()
                 pairs = [f"{i}:{tgt[i]}" for i in range(len(tgt))]
-                queue.append((["xe-gpu-oc", "curve"] + pairs,
-                              lambda tgt=tgt: self._vf_done(None, tgt),
-                              "custom curve"))
-        # power + clocks + profile all go through xe-gpu-tune — batch into ONE call
-        # (one auth prompt) instead of a separate pkexec per knob.
+                oc_args += ["--curve"] + pairs
+                on_oks.append(lambda tgt=tgt: self._vf_done(None, tgt))
+                labels.append("custom curve")
+        if self.f_mem is not None:
+            wm = int(round(self.f_mem.value * 1000))
+            if wm != int(self.mem_applied):
+                oc_args += ["--mem", str(wm)]
+                on_oks.append(lambda wm=wm: setattr(self, "mem_applied", wm))
+                labels.append(f"memory {wm / 1000:.2f} Gbps")
+        if self.f_temp is not None:
+            wt = int(self.f_temp.value)
+            if wt != int(self.temp_applied):
+                oc_args += ["--temp", str(wt)]
+                on_oks.append(lambda wt=wt: setattr(self, "temp_applied", wt))
+                labels.append(f"temp {wt}°C")
+        power_field = self.pcode_fields.get("power_limit")
+        power_changed = (power_field is not None and
+                         int(power_field.value) != int(self.pcode_applied["power_limit"]))
+        for name in ("freq_offset",
+                     "power_param_38", "power_param_78", "power_param_80"):
+            field = self.pcode_fields.get(name)
+            if field is None:
+                continue
+            value = int(field.value)
+            if value != int(self.pcode_applied[name]) or (
+                    power_changed and name.startswith("power_param_")):
+                if name == "freq_offset":
+                    oc_args += ["--freq", str(value)]
+                else:
+                    oc_args += ["--power-param", name.rsplit("_", 1)[1], str(value)]
+                on_oks.append(lambda name=name, value=value:
+                              self.pcode_applied.__setitem__(name, value))
+                labels.append(f"{name.replace('_', ' ')} {value}")
+        if power_changed:
+            value = int(power_field.value)
+            oc_args += ["--power-limit", str(value)]
+            on_oks.append(lambda value=value:
+                          self.pcode_applied.__setitem__("power_limit", value))
+            labels.append(f"PCODE power limit {value}%")
+
         tune = ["xe-gpu-tune", "set"]; tune_oks = []; tune_lbls = []
         if self.f_pow is not None and int(self.f_pow.value) != int(self.pow_applied):
             wp = int(self.f_pow.value); tune += ["--power-w", str(wp)]
@@ -1832,56 +1866,26 @@ class VoltageCurveView(Gtk.Box):
         if self.profile_dd is not None and self._prof_sel() != self.prof_applied:
             wv = self._prof_sel(); tune += ["--profile", wv]
             tune_oks.append(lambda wv=wv: setattr(self, "prof_applied", wv)); tune_lbls.append(f"profile {wv}")
-        if len(tune) > 2:
-            queue.append((tune, lambda oks=tune_oks: [f() for f in oks], ", ".join(tune_lbls)))
-        if self.f_mem is not None:
-            wm = int(round(self.f_mem.value * 1000))
-            if wm != int(self.mem_applied):
-                queue.append((["xe-gpu-oc", "mem", str(wm)],
-                              lambda wm=wm: setattr(self, "mem_applied", wm),
-                              f"memory {wm / 1000:.2f} Gbps"))
-        if self.f_temp is not None:
-            wt = int(self.f_temp.value)
-            if wt != int(self.temp_applied):
-                queue.append((["xe-gpu-oc", "temp", str(wt)],
-                              lambda wt=wt: setattr(self, "temp_applied", wt),
-                              f"temp {wt}°C"))
-        power_field = self.pcode_fields.get("power_limit")
-        power_changed = (power_field is not None and
-                         int(power_field.value) != int(self.pcode_applied["power_limit"]))
-        for name in ("freq_offset", "voltage_limit",
-                     "power_param_38", "power_param_78", "power_param_80"):
-            field = self.pcode_fields.get(name)
-            if field is None:
-                continue
-            value = int(field.value)
-            if value != int(self.pcode_applied[name]) or (
-                    power_changed and name.startswith("power_param_")):
-                command = ("freq" if name == "freq_offset" else
-                           "voltage" if name == "voltage_limit" else
-                           "power-param")
-                args = (["xe-gpu-oc", command, str(value)] if command != "power-param"
-                        else ["xe-gpu-oc", command, name.rsplit("_", 1)[1], str(value)])
-                queue.append((args,
-                              lambda name=name, value=value:
-                                  self.pcode_applied.__setitem__(name, value),
-                              f"{name.replace('_', ' ')} {value}"))
-        if power_changed:
-            value = int(power_field.value)
-            queue.append((["xe-gpu-oc", "power-limit", str(value)],
-                          lambda value=value:
-                              self.pcode_applied.__setitem__("power_limit", value),
-                          f"PCODE power limit {value}%"))
-        if not queue:
-            return
 
-        def run_next(i):
-            if i >= len(queue):
-                self._load(); return
-            args, on_ok, _ = queue[i]
-            run_priv(args, self.window, lambda: (on_ok(), run_next(i + 1)))
-        run_next(0)
-        self.window.toast("Applying " + ", ".join(q[2] for q in queue) + "…")
+        if not oc_args and len(tune) <= 2:
+            return
+        if oc_args:
+            if len(tune) > 2:
+                oc_args += ["--tune"] + tune[2:]
+                on_oks += tune_oks
+                labels += tune_lbls
+            cmd = ["xe-gpu-oc", "apply"] + oc_args
+        else:
+            cmd = tune
+            on_oks = tune_oks
+            labels = tune_lbls
+
+        def done():
+            for fn in on_oks:
+                fn()
+            self._load()
+        run_priv(cmd, self.window, done)
+        self.window.toast("Applying " + ", ".join(labels) + "…")
 
     def _vf_done(self, off, curve):
         if off is not None:
@@ -1891,10 +1895,11 @@ class VoltageCurveView(Gtk.Box):
         self._hint()
 
     def _reset(self, *_):
-        def after_oc():
+        def after_reset():
             self.applied = 0; self.applied_curve = None
-            run_priv(["xe-gpu-tune", "reset"], self.window, self._load)   # then power/clocks/profile
-        run_priv(["xe-gpu-oc", "reset"], self.window, after_oc)
+            self._load()
+        run_priv(["xe-gpu-oc", "apply", "--reset", "--tune-reset"],
+                 self.window, after_reset)
         self.window.toast("Restoring stock curve + Linux power/clocks + memory + temp; "
                           "experimental PCODE settings are unchanged…")
 

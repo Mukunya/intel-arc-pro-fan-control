@@ -67,8 +67,7 @@ raw reads accepted, plus the 86 indexed table reads and step-5 reads for
 ## Controlled writes
 
 The `set` form takes a setting and value. It performs the step-6 write,
-step-8 commit, then step-5 readback, logging each transaction. Voltage is
-preceded by the captured `0x5f/2` operation. Power values `1747` and `1814`
+step-8 commit, then step-5 readback, logging each transaction. Power values `1747` and `1814`
 also stage and commit their required `0x38`, `0x78`, and `0x80` parameters,
 reading each back before setting `0x30`.
 
@@ -79,7 +78,6 @@ Accepted writes are intentionally limited to:
 | `0x03` frequency | `0x3c` (60), `0x78` (120), `0xffffffc4` (-60), `0` |
 | `0x30` power | `0x6d3` (1747, 104%), `0x716` (1814, 108%), `0` |
 | `0x17` memory | `0x4a42` (19010), `0` |
-| `0x0b` voltage | `0x12` (18), `0` |
 | `0x38`, `0x78`, `0x80` power parameters | `0` only, to test clearing each staged parameter |
 
 The setting and value fields are parsed as hexadecimal, whether or not they
@@ -110,8 +108,8 @@ already have applied; check the logged live and cached RP0 rather than assuming
 the setting was rolled back.
 
 Follow the controlled test order from the hardware test plan: frequency under
-steady load, then power under the same conditions, memory while idle, and
-voltage last and never under load. Log observed GT frequency and hwmon power
+steady load, then power under the same conditions, and memory while idle.
+Log observed GT frequency and hwmon power
 alongside the kernel mailbox log. Readbacks report what PCODE accepted; they do
 not prove that GPU behavior changed. The `0` values are exposed only to test
 the proposed revert behavior; revert immediately after each test and verify
@@ -122,4 +120,4 @@ attempt an unverified rollback. Stop on any error and inspect the logged
 transactions before continuing.
 
 The endpoint does not expose table uploads, arbitrary command/data pairs,
-setting `0x49` writes, the optional 102% power experiment, or voltage `36`.
+setting `0x0b` or `0x49` writes, or the optional 102% power experiment.

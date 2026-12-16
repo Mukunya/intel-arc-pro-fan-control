@@ -8,10 +8,12 @@
  * "late-binding" interface. Writing the curve is a bracketed transaction:
  *
  *   PCODE_MBOX(0x5f, 2, 0)            begin write session
- *   PCODE_MBOX(0x5d, 0xa, 3) d0=P    write point P = (mV << 8 | index), x86
- *   PCODE_MBOX(0x5d, 0xb, 3)         end / finalize
+ *   PCODE_MBOX(0x5d, 0xa, 3) d0=P     write point P = (mV << 8 | index), x86
+ *   PCODE_MBOX(0x5d, 0xb, 3)          end / finalize
+ *   PCODE_MBOX(0x5e, 8, 0x73)         apply / commit
  *
- * Reading a point: PCODE_MBOX(0x5d, 8, 3) with DATA0 = index -> DATA0 = point.
+ * Reading a point: PCODE_MBOX(0x5d, 8, 0x13) (with legacy p2=3 fallback) with
+ * DATA0 = index -> DATA0 = point.
  *
  * Without the begin command the point write is rejected by PCODE; that begin is
  * what the vendor driver issues and the stock driver omits, which is why
@@ -62,15 +64,18 @@
 #include "xe_pcode.h"
 #include "xe_pcode_api.h"
 
-#define OC_VF_NPTS	86	/* idx 0x00..0x55; confirmed by B60 KMD DTrace + issue #1 */
-#define OC_VF_TABLE	3
-#define OC_VMIN_MV	400
-#define OC_VMAX_MV	1200
+#define OC_VF_NPTS		86	/* idx 0x00..0x55; confirmed by B60/B580 captures */
+#define OC_VF_TABLE		3
+#define OC_VF_READ_TABLE	0x13
+#define OC_VMIN_MV		400
+#define OC_VMAX_MV		1200
 
-#define OC_MBOX_READ	PCODE_MBOX(0x5d, 0x8, OC_VF_TABLE)
-#define OC_MBOX_WRITE	PCODE_MBOX(0x5d, 0xa, OC_VF_TABLE)
-#define OC_MBOX_END	PCODE_MBOX(0x5d, 0xb, OC_VF_TABLE)
-#define OC_MBOX_BEGIN	PCODE_MBOX(0x5f, 0x2, 0x0)
+#define OC_MBOX_READ		PCODE_MBOX(0x5d, 0x8, OC_VF_READ_TABLE)
+#define OC_MBOX_READ_LEGACY	PCODE_MBOX(0x5d, 0x8, OC_VF_TABLE)
+#define OC_MBOX_WRITE		PCODE_MBOX(0x5d, 0xa, OC_VF_TABLE)
+#define OC_MBOX_END		PCODE_MBOX(0x5d, 0xb, OC_VF_TABLE)
+#define OC_MBOX_BEGIN		PCODE_MBOX(0x5f, 0x2, 0x0)
+#define OC_MBOX_VF_APPLY	PCODE_MBOX(0x5e, 0x8, 0x73)
 
 /* VRAM (GDDR6) memory speed, in Mbps, via LATE_BINDING domain 0x17:
  * read = (0x5e, 5, 0x17), set = (0x5e, 6, 0x17) d0=Mbps, commit = (0x5e, 8, 0x17). */
@@ -92,8 +97,6 @@
 /* Battlemage late-binding settings exposed by the B580 captures. */
 #define OC_FREQ_OFFSET_MIN_MHZ	0
 #define OC_FREQ_OFFSET_MAX_MHZ	1500
-#define OC_VOLTAGE_LIMIT_MIN	0
-#define OC_VOLTAGE_LIMIT_MAX	100
 #define OC_POWER_LIMIT_MIN_PCT	0
 #define OC_POWER_LIMIT_MAX_PCT	108
 #define OC_POWER_PARAM_MAX	10000
@@ -113,8 +116,13 @@ static int oc_read_point(struct xe_tile *tile, u8 idx, u32 *packed)
 	int ret;
 
 	ret = xe_pcode_read(tile, OC_MBOX_READ, &val, &val1);
-	if (ret)
-		return ret;
+	if (ret) {
+		val = idx;
+		val1 = 0;
+		ret = xe_pcode_read(tile, OC_MBOX_READ_LEGACY, &val, &val1);
+		if (ret)
+			return ret;
+	}
 
 	*packed = val;
 	return 0;
@@ -135,22 +143,12 @@ static int oc_pcode_setting_read(struct xe_gt *gt, u8 setting, u32 *value)
 	return ret;
 }
 
-static int oc_pcode_setting_write(struct xe_gt *gt, u8 setting, u32 value,
-				  bool voltage_preamble)
+static int oc_pcode_setting_write_once(struct xe_gt *gt, u8 setting, u32 value)
 {
 	struct xe_device *xe = gt_to_xe(gt);
 	struct xe_tile *tile = xe_device_get_root_tile(xe);
 	u32 reply = 0, val1 = 0;
 	int ret;
-
-	if (voltage_preamble) {
-		ret = xe_pcode_read(tile, OC_MBOX_BEGIN, &reply, &val1);
-		drm_info(&xe->drm,
-			 "oc_pcode cmd=0x%08x d0in=0x00000000 ret=%d d0out=0x%08x d1out=0x%08x\n",
-			 OC_REPLAY_WORD(0x5f, 0x2, 0x0), ret, reply, val1);
-		if (ret)
-			return ret;
-	}
 
 	ret = xe_pcode_write64_timeout(tile, PCODE_MBOX(0x5e, 0x6, setting),
 				       value, 0, 1);
@@ -184,6 +182,14 @@ static int oc_pcode_setting_write(struct xe_gt *gt, u8 setting, u32 value,
 	return 0;
 }
 
+/* Issue OC writes twice, ignoring any error on the first attempt (cold-boot
+ * PCODE initialization can reject the very first write and accept the second). */
+static int oc_pcode_setting_write(struct xe_gt *gt, u8 setting, u32 value)
+{
+	(void)oc_pcode_setting_write_once(gt, setting, value);
+	return oc_pcode_setting_write_once(gt, setting, value);
+}
+
 static ssize_t vf_curve_show(struct kobject *kobj, struct kobj_attribute *attr,
 			     char *buf)
 {
@@ -208,15 +214,39 @@ static ssize_t vf_curve_show(struct kobject *kobj, struct kobj_attribute *attr,
 	return len;
 }
 
+static int oc_vf_curve_write_once(struct xe_tile *tile, const u32 *mv, int npts)
+{
+	u32 end0 = 0, end1 = 0, apply0 = 0, apply1 = 0;
+	int i, ret;
+
+	/* transaction: begin -> write every point -> finalize -> apply */
+	ret = xe_pcode_write64_timeout(tile, OC_MBOX_BEGIN, 0, 0, 1);
+	if (ret)
+		return ret;
+
+	for (i = 0; i < npts; i++) {
+		ret = xe_pcode_write64_timeout(tile, OC_MBOX_WRITE,
+					       (mv[i] << 8) | i, 0, 1);
+		if (ret)
+			return ret;
+	}
+
+	ret = xe_pcode_read(tile, OC_MBOX_END, &end0, &end1);
+	if (ret)
+		return ret;
+
+	return xe_pcode_read(tile, OC_MBOX_VF_APPLY, &apply0, &apply1);
+}
+
 static ssize_t vf_curve_store(struct kobject *kobj, struct kobj_attribute *attr,
 			      const char *buf, size_t count)
 {
 	struct xe_device *xe = oc_kobj_to_xe(kobj);
 	struct xe_tile *tile = xe_device_get_root_tile(xe);
 	u32 mv[OC_VF_NPTS];
-	u32 packed, end0 = 0, end1 = 0;
+	u32 packed;
 	const char *p = buf;
-	int i, ret, npts;
+	int ret, npts;
 
 	guard(xe_pm_runtime)(xe);
 
@@ -242,19 +272,10 @@ static ssize_t vf_curve_store(struct kobject *kobj, struct kobj_attribute *attr,
 			p++;
 	}
 
-	/* transaction: begin -> write every point -> finalize */
-	ret = xe_pcode_write64_timeout(tile, OC_MBOX_BEGIN, 0, 0, 1);
+	(void)oc_vf_curve_write_once(tile, mv, npts);
+	ret = oc_vf_curve_write_once(tile, mv, npts);
 	if (ret)
 		return ret;
-
-	for (i = 0; i < npts; i++) {
-		ret = xe_pcode_write64_timeout(tile, OC_MBOX_WRITE,
-					       (mv[i] << 8) | i, 0, 1);
-		if (ret)
-			return ret;
-	}
-
-	xe_pcode_read(tile, OC_MBOX_END, &end0, &end1);
 
 	return count;
 }
@@ -292,7 +313,7 @@ static ssize_t mem_speed_store(struct kobject *kobj, struct kobj_attribute *attr
 
 	guard(xe_pm_runtime)(xe);
 
-	ret = oc_pcode_setting_write(gt, OC_MEM_DOMAIN, mbps, false);
+	ret = oc_pcode_setting_write(gt, OC_MEM_DOMAIN, mbps);
 	if (ret)
 		return ret;
 
@@ -329,7 +350,7 @@ static ssize_t freq_offset_store(struct kobject *kobj, struct kobj_attribute *at
 		return -EINVAL;
 
 	guard(xe_pm_runtime)(xe);
-	ret = oc_pcode_setting_write(gt, 0x03, (u32)(s32)mhz, false);
+	ret = oc_pcode_setting_write(gt, 0x03, (u32)(s32)mhz);
 	if (ret)
 		return ret;
 
@@ -341,43 +362,6 @@ static ssize_t freq_offset_store(struct kobject *kobj, struct kobj_attribute *at
 	}
 
 	return count;
-}
-
-static ssize_t voltage_limit_show(struct kobject *kobj, struct kobj_attribute *attr,
-				  char *buf)
-{
-	struct xe_device *xe = oc_kobj_to_xe(kobj);
-	struct xe_gt *gt = kobj_to_gt(kobj->parent);
-	u32 value;
-	int ret;
-
-	guard(xe_pm_runtime)(xe);
-	ret = oc_pcode_setting_read(gt, 0x0b, &value);
-	if (ret)
-		return ret;
-
-	return sysfs_emit(buf, "%u\n",
-			  DIV_ROUND_CLOSEST_ULL((u64)value * 10, 18));
-}
-
-static ssize_t voltage_limit_store(struct kobject *kobj, struct kobj_attribute *attr,
-				   const char *buf, size_t count)
-{
-	struct xe_device *xe = oc_kobj_to_xe(kobj);
-	struct xe_gt *gt = kobj_to_gt(kobj->parent);
-	u32 value;
-	int ui, ret;
-
-	ret = kstrtoint(buf, 0, &ui);
-	if (ret)
-		return ret;
-	if (ui < OC_VOLTAGE_LIMIT_MIN || ui > OC_VOLTAGE_LIMIT_MAX)
-		return -EINVAL;
-	value = DIV_ROUND_CLOSEST(ui * 18, 10);
-
-	guard(xe_pm_runtime)(xe);
-	ret = oc_pcode_setting_write(gt, 0x0b, value, true);
-	return ret ? ret : count;
 }
 
 static ssize_t power_limit_show(struct kobject *kobj, struct kobj_attribute *attr,
@@ -413,7 +397,7 @@ static ssize_t power_limit_store(struct kobject *kobj, struct kobj_attribute *at
 	raw = DIV_ROUND_CLOSEST(1680 * percent, 100);
 
 	guard(xe_pm_runtime)(xe);
-	ret = oc_pcode_setting_write(gt, 0x30, raw, false);
+	ret = oc_pcode_setting_write(gt, 0x30, raw);
 	return ret ? ret : count;
 }
 
@@ -457,7 +441,7 @@ static ssize_t power_param_store(struct kobject *kobj, struct kobj_attribute *at
 		return -EINVAL;
 
 	guard(xe_pm_runtime)(xe);
-	ret = oc_pcode_setting_write(gt, oc_power_param_setting(attr), value, false);
+	ret = oc_pcode_setting_write(gt, oc_power_param_setting(attr), value);
 	return ret ? ret : count;
 }
 
@@ -478,12 +462,23 @@ static ssize_t temp_limit_show(struct kobject *kobj, struct kobj_attribute *attr
 	return sysfs_emit(buf, "%u\n", degc);
 }
 
+static int oc_temp_limit_write_once(struct xe_tile *tile, u32 degc)
+{
+	u32 c0 = 0, c1 = 0;
+	int ret;
+
+	ret = xe_pcode_write64_timeout(tile, OC_MBOX_TEMP_SET, degc, 0, 1);
+	if (ret)
+		return ret;
+	return xe_pcode_read(tile, OC_MBOX_TEMP_COMMIT, &c0, &c1);
+}
+
 static ssize_t temp_limit_store(struct kobject *kobj, struct kobj_attribute *attr,
 				const char *buf, size_t count)
 {
 	struct xe_device *xe = oc_kobj_to_xe(kobj);
 	struct xe_tile *tile = xe_device_get_root_tile(xe);
-	u32 degc, c0 = 0, c1 = 0;
+	u32 degc;
 	int ret;
 
 	ret = kstrtou32(buf, 0, &degc);
@@ -494,10 +489,10 @@ static ssize_t temp_limit_store(struct kobject *kobj, struct kobj_attribute *att
 
 	guard(xe_pm_runtime)(xe);
 
-	ret = xe_pcode_write64_timeout(tile, OC_MBOX_TEMP_SET, degc, 0, 1);
+	(void)oc_temp_limit_write_once(tile, degc);
+	ret = oc_temp_limit_write_once(tile, degc);
 	if (ret)
 		return ret;
-	xe_pcode_read(tile, OC_MBOX_TEMP_COMMIT, &c0, &c1);   /* commit / finalize */
 
 	return count;
 }
@@ -611,15 +606,6 @@ static int oc_pcode_replay_set(struct xe_gt *gt, u32 setting, u32 value)
 	case 0x80:
 		if (value)
 			return -EINVAL;
-		break;
-	case 0x0b:
-		if (value != 0 && value != 18)
-			return -EINVAL;
-
-		ret = oc_pcode_replay_read(gt, OC_REPLAY_WORD(0x5f, 0x2, 0x0),
-					   0);
-		if (ret)
-			return ret;
 		break;
 	case 0x30:
 		if (value == 1747 || value == 1814) {
@@ -735,7 +721,6 @@ static struct kobj_attribute attr_vf_curve = __ATTR_RW(vf_curve);
 static struct kobj_attribute attr_mem_speed = __ATTR_RW(mem_speed);
 static struct kobj_attribute attr_temp_limit = __ATTR_RW(temp_limit);
 static struct kobj_attribute attr_freq_offset = __ATTR_RW(freq_offset);
-static struct kobj_attribute attr_voltage_limit = __ATTR_RW(voltage_limit);
 static struct kobj_attribute attr_power_limit = __ATTR_RW(power_limit);
 static struct kobj_attribute attr_power_param_38 =
 	__ATTR(power_param_38, 0644, power_param_show, power_param_store);
@@ -753,7 +738,6 @@ static const struct attribute *oc_attrs[] = {
 
 static const struct attribute *oc_bmg_attrs[] = {
 	&attr_freq_offset.attr,
-	&attr_voltage_limit.attr,
 	&attr_power_limit.attr,
 	&attr_power_param_38.attr,
 	&attr_power_param_78.attr,

@@ -26,12 +26,13 @@ The `xe_gt_oc` patch adds a sysfs attribute:
 
 ### Why the stock driver lacks it
 
-Writing the curve is a PCODE *transaction* — a `begin` command, 86 point writes, an
-`end` — and stock `xe` never issues the `begin`, so PCODE rejects the point writes
-outright. The vendor driver does issue it; this patch replicates that exact
-sequence (see the patch commit message and `docs/EVIDENCE.md` for how it was
-derived and verified). The LATE_BINDING capability and per-point reads are byte-for-byte
-identical between Linux and Windows — the transaction was the only gap.
+Writing the curve is a PCODE *transaction* — a `begin` command (`0x5f/2`), 86 point
+writes (`0x5d/0xa/3`), an `end` (`0x5d/0xb/3`), and an `apply` (`0x5e/8/0x73`) — and stock `xe`
+never issues the `begin`, so PCODE rejects the point writes outright. The vendor driver issues
+the full sequence; this patch replicates it (reads try `p2=0x13`, falling back to `p2=0x03`,
+see the patch commit message, `docs/EVIDENCE.md`, and `docs/B580-MAILBOX-CAPTURE.md`). The
+LATE_BINDING capability and per-point reads are byte-for-byte identical between Linux and Windows —
+the transaction was the only gap.
 
 ## Install
 
@@ -127,7 +128,6 @@ controls.
 | Attribute | Units / mapping | Driver input range |
 |---|---|---:|
 | `freq_offset` | MHz; PCODE setting `0x03` | 0–1500 |
-| `voltage_limit` | Intel-tool units; raw setting `0x0b` = round(value × 1.8) | 0–100 |
 | `mem_speed` | Mbps; setting `0x17` | 14000–24000 |
 | `power_limit` | percent; raw setting `0x30` = round(1680 × percent / 100) | 0–108 |
 | `power_param_38` | raw DATA0 for setting `0x38` | 0–10000 |
@@ -139,7 +139,6 @@ For example:
 ```bash
 OC=/sys/bus/pci/devices/<BDF>/tile0/gt0/oc
 echo 120 | sudo tee "$OC/freq_offset"
-echo 20 | sudo tee "$OC/voltage_limit"  # raw DATA0 36
 echo 19010 | sudo tee "$OC/mem_speed"
 echo 3536 | sudo tee "$OC/power_param_38"
 echo 800 | sudo tee "$OC/power_param_78"
@@ -155,10 +154,10 @@ establish a general scaling rule. The other captured parameters are `0x78=800` a
 
 These are exploratory software bounds, not verified firmware-safe limits; firmware may reject,
 clamp, or accept a value without changing real behavior. A successful readback confirms only
-the setting value. In particular, on the user's B580 the `0x0b` write to 18 (then revert to 0)
-coincided with `power1_cap` and its interval reading as zero. The cause is unknown; do not
-interpret it as proof of a power-cap bypass. Zero for `power_limit` may disable the override.
-Do not run voltage tests under load, and inspect both sysfs readbacks and kernel logs after each
+the setting value. Zero for `power_limit` may disable the override. The earlier `voltage_limit`
+(`0x0b`) control was removed because testing it on a B580 coincided with `power1_cap` and its
+interval reading as zero; use `oc/vf_curve` for voltage control instead.
+Inspect both sysfs readbacks and kernel logs after each
 change. A failed operation may have applied earlier stages; these controls are not persistent.
 The GUI's Reset button does not alter these experimental PCODE attributes.
 

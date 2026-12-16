@@ -4,7 +4,7 @@
 # Controls (via the xe_gt_oc patch sysfs under <device>/tile0/gt0/oc/):
 #   * voltage-frequency curve  -> oc/vf_curve   (undervolt / overvolt)
 #   * VRAM (GDDR6) memory speed -> oc/mem_speed  (Mbps)
-#   * captured PCODE limits     -> freq/voltage/power attributes (not persisted)
+#   * captured PCODE limits     -> freq/power attributes (not persisted)
 #
 # PERSISTENCE: the card resets to stock on every cold boot, so choices are saved
 # to /etc/xe-gpu-oc.conf and re-applied at boot by xe-gpu-oc.service (`... boot`).
@@ -25,9 +25,8 @@ OC="$DEV/tile0/gt0/oc/vf_curve"
 MS="$DEV/tile0/gt0/oc/mem_speed"
 TL="$DEV/tile0/gt0/oc/temp_limit"
 FO="$DEV/tile0/gt0/oc/freq_offset"
-VL="$DEV/tile0/gt0/oc/voltage_limit"
 PL="$DEV/tile0/gt0/oc/power_limit"
-NPTS=85
+NPTS=86
 VMIN=400
 VMAX=1200
 MEM_MIN=14000
@@ -55,7 +54,9 @@ read_curve(){ cat "$OC"; }
 save_stock(){
   [ -f "$STOCK" ] && return 0
   mkdir -p "$STOCKDIR"; read_curve > "$STOCK"
-  [ "$(wc -l < "$STOCK")" -eq "$NPTS" ] || { rm -f "$STOCK"; die "stock read incomplete"; }
+  local nlines
+  nlines=$(wc -l < "$STOCK")
+  [ "$nlines" -ge 85 ] && [ "$nlines" -le "$NPTS" ] || { rm -f "$STOCK"; die "stock read incomplete"; }
   echo "saved stock curve -> $STOCK"
 }
 
@@ -146,15 +147,6 @@ cmd_freq(){ # $1 = frequency offset in MHz; deliberately not persisted
   echo "frequency offset = ${mhz} MHz (not persisted)."
 }
 
-cmd_voltage(){ # $1 = captured Intel-tool voltage units; raw PCODE value is 1.8x
-  need_root
-  local value="$1"; [[ "$value" =~ ^[0-9]+$ ]] || die "voltage limit must be an integer"
-  (( value >= 0 && value <= 100 )) || die "voltage limit must be 0..100 tool units"
-  wake; have_node "$VL"
-  echo "$value" > "$VL"
-  echo "voltage limit = ${value} tool units (not persisted)."
-}
-
 cmd_power_limit(){ # $1 = percent; 0x38/0x78/0x80 are independently configurable
   need_root
   local percent="$1"; [[ "$percent" =~ ^[0-9]+$ ]] || die "power limit must be an integer percent"
@@ -188,6 +180,48 @@ cmd_reset(){
   rm -f "$APPLIED"; persist_kv VOLTAGE_OFFSET 0; persist_kv VOLTAGE_MAX "$VMAX"
   persist_kv MEM_SPEED "$MEM_STOCK"; persist_kv TEMP_LIMIT "$TEMP_STOCK"
   echo "restored stock VF curve + memory speed + temp limit (persisted state cleared)."
+}
+
+cmd_apply(){ # batch multiple OC and tune changes under a single root invocation
+  need_root
+  local tune_args=() do_tune_reset=0
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --offset)
+        local off="${2:?offset mV required}" vmax=""
+        shift 2
+        if [ "${1:-}" = "--vmax" ]; then
+          vmax="${2:?max mV required}"
+          shift 2
+        fi
+        cmd_offset "$off" "$vmax"
+        ;;
+      --curve)
+        shift
+        local pairs=()
+        while [ "$#" -gt 0 ] && [[ "$1" != --* ]]; do
+          pairs+=("$1"); shift
+        done
+        cmd_curve "${pairs[@]}"
+        ;;
+      --mem)         cmd_mem "${2:?Mbps required}"; shift 2 ;;
+      --temp)        cmd_temp "${2:?degC required}"; shift 2 ;;
+      --freq)        cmd_freq "${2:?MHz required}"; shift 2 ;;
+      --power-param) cmd_power_param "${2:?setting required}" "${3:?raw value required}"; shift 3 ;;
+      --power-limit) cmd_power_limit "${2:?percent required}"; shift 2 ;;
+      --reset)       cmd_reset; shift ;;
+      --tune-reset)  do_tune_reset=1; shift ;;
+      --tune)        shift; tune_args=("$@"); break ;;
+      *) die "apply: unknown option '$1'" ;;
+    esac
+  done
+  local tune_bin
+  tune_bin="$(command -v xe-gpu-tune 2>/dev/null || echo "$(dirname "$0")/xe-gpu-tune")"
+  if [ "$do_tune_reset" = 1 ]; then
+    "$tune_bin" reset
+  elif [ "${#tune_args[@]}" -gt 0 ]; then
+    "$tune_bin" set "${tune_args[@]}"
+  fi
 }
 
 BOOT_PENDING="/var/lib/xe-gpu-oc/boot-pending"
@@ -313,9 +347,9 @@ xe-gpu-oc.sh - Intel Arc Battlemage tuning (Linux)
   mem <Mbps>        set VRAM (GDDR6) memory speed, e.g. 'mem 20000' = 20 Gbps
   temp <degC>       set the GPU temperature (throttle) limit, e.g. 'temp 95'
   freq <MHz>        set the PCODE frequency offset (0..1500; not persisted)
-  voltage <units>   set PCODE voltage limit (0..100 tool units; not persisted)
   power-limit <pct> set PCODE power limit (0..108%; 0 may disable; not persisted)
   power-param <s> <raw>  set PCODE power parameter 0x38/0x78/0x80 (0..10000)
+  apply <opts...>   batch OC/tune changes in one invocation
   reset             restore stock curve + memory speed + temp limit
   profile save <n>  save the current OC (voltage/memory/temp) as a named profile
   profile load <n>  apply a saved profile
@@ -336,9 +370,9 @@ case "${1:-}" in
   mem)    cmd_mem "${2:?Mbps required}" ;;
   temp)   cmd_temp "${2:?degC required}" ;;
   freq)   cmd_freq "${2:?MHz required}" ;;
-  voltage) cmd_voltage "${2:?tool units required}" ;;
   power-limit) cmd_power_limit "${2:?percent required}" ;;
   power-param) cmd_power_param "${2:?setting required}" "${3:?raw value required}" ;;
+  apply)  shift; cmd_apply "$@" ;;
   reset)  cmd_reset ;;
   profile) shift; cmd_profile "$@" ;;
   boot)   cmd_boot ;;

@@ -106,13 +106,13 @@ Tested by replaying writes on a real B60:
 The B60 implementation was checked against Linux `xe_pcode` docs/headers and IGCL
 (`ctlOverclock*`). Do not assume that it covers the full OC surface on every Battlemage board.
 
-A user-provided BAR0 capture from an Arc B580, identified by its owner as the Intel tool's
-`+60 MHz` frequency-offset action, contains `0x5e/6/domain 0x03` with DATA0 `60`, followed by
-`0x5e/8/domain 0x03` and a readback of `60`. This differs from the B60 VF-curve, memory and
-temperature controls above. The experimental `oc/freq_offset` sysfs supports only that captured
-value; the trace has no baseline, second offset or reset run, so valid range, zero/reset behavior
-and persistence remain unknown. The trace's `0x5d/8/0x13` VF reads do not establish a matching
-B580 VF write sequence.
+User-provided BAR0 captures from an Arc B580 (`8086:e20b`, ASRock `1849:6020`) established both
+`0x5e` frequency/power controls and the B580 VF-curve protocol: cold-start and clean-reset reads
+use `0x5d/8/0x13` (86 points, `0x24200..0x40b55`), and writing the VF curve uses `0x5f/2/0` →
+86× `0x5d/0xa/3` → `0x5d/0xb/3` → `0x5e/8/0x73` apply, matching the B60 KMD DTrace and external
+ASRock B70 apply step. An earlier `0x5e/*/0x0b` (`voltage_limit`) control was retired after B580
+testing coincided with `power1_cap` reading as zero; `vf_curve` replaces it. See
+[B580-MAILBOX-CAPTURE.md](B580-MAILBOX-CAPTURE.md).
 
 ---
 
@@ -151,7 +151,7 @@ present pipeline, not the GPU).
 ## 5. The delivered toolkit
 
 - **Kernel:** `xe_gt_oc` patch adds `oc/vf_curve`, memory/thermal controls, plus PCODE-backed
-  frequency, voltage, and power limit attributes with commit/readback verification. Fan patch =
+  frequency and power limit attributes with commit/readback verification. Fan patch =
   series 168027.
 - **CLI:** `xe-gpu-oc` (offset/curve/mem/temp/reset/**profile save·load·list**/boot), `xe-gpu-tune`
   (power/clock/profile), `xe-fan-curve`, `xe-gpu-stress` (fan-guarded stability test + `DRI_PRIME`

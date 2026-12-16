@@ -109,7 +109,7 @@ accent highlight when it differs from what's on the card:
 - **Voltage limit** — a ceiling on the curve's peak voltage; the applied curve (and the graph) is
   clamped here. A safety cap on how high voltage can go.
 - **Power limit** — board power cap (TDP) in watts (via `xe-gpu-tune`).
-- **Experimental PCODE limits** — separate frequency offset, voltage-limit, PCODE power-limit, and
+- **Experimental PCODE limits** — separate frequency offset, PCODE power-limit, and
   raw power-parameter controls. These are not the ordinary hwmon power cap, are not persisted, and
   their wider ranges are firmware-dependent. The frequency min/max slider ranges follow the live
   hardware `rpn_freq`/`rp0_freq` values.

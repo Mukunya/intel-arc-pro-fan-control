@@ -1,4 +1,4 @@
-# Arc B580 frequency-offset mailbox capture
+# Arc B580 mailbox captures (frequency offset & VF curve)
 
 This capture was supplied by a user and labelled as: open the Intel tool, start
 capture, set frequency offset to **+60 MHz**, stop capture. The trace itself has
@@ -58,8 +58,8 @@ are:
   action. The trace alone does not label the command's semantic meaning or units.
 - **INFERENCE:** Taken together, the run label, write value, commit, and matching readback support
   interpreting this as a frequency-offset setting in MHz. Only `+60` is directly observed.
-- **EVIDENCE:** B580 VF reads use p2 `0x13`, unlike the existing B60 path's p2 `0x03`. No B580
-  VF-write transaction appears in the capture.
+- **EVIDENCE:** B580 VF reads use p2 `0x13`, unlike the earlier B60 `p2=0x03` assumption.
+- **EVIDENCE:** In the `+60 MHz` capture alone, no VF-write transaction appears.
 - **EVIDENCE:** The read of domain `0x03` before the write ends with raw status `0x8`; reads after
   the write/commit return `60`. No default value or reset transaction is captured.
 - **EVIDENCE:** The trace also reads domains `0x0b`, `0x30`, `0x17`, and `0x49`, each ending
@@ -67,26 +67,51 @@ are:
 - **INFERENCE:** The `0x6f/1/0` reply `0x4a38` equals decimal `19000`, but this capture does not
   establish the command's meaning.
 
+## Run 2: Cold start, Advanced UI & VF-curve write
+
+Four follow-up BAR0 captures established the cold-boot stock curve and the VF-curve write path:
+
+1. **`adv_cold_start` (cold boot → open Intel tool in Basic mode, no clicks):**
+   - Reads the 86-point VF curve via `0x5d/0x08/p2=0x13` (`DATA0 = 0x00..0x55`): starts at
+     `0x24200` (`578 mV`, index `0`) and plateaus at `0x40b44..0x40b55` (`1035 mV`, indices
+     `68..85`).
+   - Queries `0x5e/0x05` for domains `0x03`, `0x0b`, `0x30`, `0x49`, and `0x17`; all return `0`
+     with status `0x8`.
+2. **`adv_open` (switch to Advanced mode, no Apply) & `adv_apply_nochange` (Apply on default):**
+   - Zero PCODE mailbox transactions (`0x138124` untouched); the tool builds the Advanced view from
+     the startup `0x5d/0x08/0x13` read and skips writes when nothing is modified.
+3. **`adv_reset_clean` (Reset/Defaults from an unmodified curve):**
+   - Issues `0x5f/0x04/0x00` (`DATA0=1`), `0x5f/0x03/0x00` (`DATA0=0` → `0x100021`), and 86×
+     `0x5d/0x08/p2=0x13` reads matching `adv_cold_start` identically (0 diffs across indices
+     `0..85`).
+4. **`adv_vf_write` (modify VF curve in Advanced mode → Apply):**
+   - `[0]` Begin: `0x5f/0x02/0x00` (`DATA0=0`) → `status=0`
+   - `[1..86]` Write 86 points: `0x5d/0x0a/p2=0x03` (`DATA0 = (mV << 8) | idx`, `0x00..0x55`) → `status=0`
+   - `[87]` End / finalize: `0x5d/0x0b/p2=0x03` (`DATA0=0`) → `DATA0=1, status=0`
+   - `[88]` Apply / commit: `0x5e/0x08/p2=0x73` (`DATA0=0`) → `DATA0=1, status=0`
+   - `[89..174]` Verify readback: 86× `0x5d/0x08/p2=0x13` (`DATA0 = 0x00..0x55`), matching all 86
+     written values with 0 mismatches. No `0x5e/*/0x0b` or `0x30`/`0x38`/`0x78`/`0x80` writes occur.
+
 ## Implemented behavior and limits
 
-The patched driver exposes mailbox-backed `freq_offset`, `voltage_limit`, `power_limit`,
-`power_param_38`, `power_param_78`, and `power_param_80` files in `.../gt0/oc/`; `mem_speed`
-is also available there. Writes use xe's PCODE helpers, commit the setting, and verify it by
-reading it back. Frequency writes refresh xe's cached RP0 so the regular `max_freq` control can
-follow a changed hardware limit. The GUI exposes these settings separately from hwmon power cap
-and VF-curve voltage controls. They are not persisted across boot.
+The patched driver exposes `vf_curve` (reading via `0x5d/0x08/0x13` with `p2=0x03` fallback,
+writing via `0x5f/0x02` → `0x5d/0x0a/0x03` → `0x5d/0x0b/0x03` → `0x5e/0x08/0x73`), plus
+mailbox-backed `freq_offset`, `power_limit`, `power_param_38`, `power_param_78`, `power_param_80`,
+`mem_speed`, and `temp_limit` files in `.../gt0/oc/`. Writes to the domain-0x5e controls use xe's
+PCODE helpers, commit the setting, and verify it by reading it back. Frequency writes refresh xe's
+cached RP0 so the regular `max_freq` control can follow a changed hardware limit. The GUI exposes
+these experimental PCODE limits separately from hwmon power cap and VF-curve voltage controls. They
+are not persisted across boot.
 
-The driver accepts frequency offsets 0..1500 MHz, voltage UI units 0..100 (raw DATA0 is
-round(value × 1.8)), power 0..108% (raw DATA0 is round(1680 × percent / 100)), and raw power
-parameters 0..10000. The user reports that PCODE returns a protocol error for power values above
-108%. Memory speed remains bounded to 14000..24000 Mbps. These bounds are not a guarantee of
-firmware acceptance or safe operation; the captures directly establish only the example values
-listed above.
+The driver accepts frequency offsets 0..1500 MHz, power 0..108% (raw DATA0 is
+round(1680 × percent / 100)), and raw power parameters 0..10000. The user reports that PCODE returns
+a protocol error for power values above 108%. Memory speed remains bounded to 14000..24000 Mbps.
+These bounds are not a guarantee of firmware acceptance or safe operation; the captures directly
+establish only the example values listed above.
 
-The voltage setting was tested on the user's card: raw value 18 read back after writing UI value
-10, and raw zero read back after reverting to UI value 0. During that test `power1_cap` and its
-interval later read as zero; the cause remains unknown. Do not infer a bypass or assume the
-voltage operation is isolated from power-limit state.
+The earlier `voltage_limit` (`0x0b`) percentage control was removed: during testing on the user's
+B580 (writing UI value 10 / raw 18, then reverting to 0), `power1_cap` and its interval later read
+as zero (cause unknown). Real voltage tuning on B580 uses `oc/vf_curve` instead.
 
 ## Hardware test plan
 
