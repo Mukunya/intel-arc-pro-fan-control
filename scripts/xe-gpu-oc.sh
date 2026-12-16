@@ -21,6 +21,7 @@ _detect_bdf(){
 }
 GPU="${ARC_GPU_BDF:-$(_detect_bdf || echo 0000:03:00.0)}"
 DEV="/sys/bus/pci/devices/$GPU"
+FREQ="$DEV/tile0/gt0/freq0"
 OC="$DEV/tile0/gt0/oc/vf_curve"
 MS="$DEV/tile0/gt0/oc/mem_speed"
 TL="$DEV/tile0/gt0/oc/temp_limit"
@@ -291,8 +292,9 @@ cmd_profile(){ # save|load|list|names|delete a named OC profile
       for f in "$PROFDIR"/*.conf; do
         [ -e "$f" ] || continue; found=1; n=$(basename "$f" .conf)
         ( . "$f" 2>/dev/null
-          printf "%-16s offset=%-7s max=%-5s mem=%-6s temp=%-4s freq=%-4s voltage=%-3s power=%s\n" "$n" \
-            "${VOLTAGE_OFFSET:-0}" "${VOLTAGE_MAX:-$VMAX}" "${MEM_SPEED:-$MEM_STOCK}" \
+          printf "%-16s offset=%-7s vmax=%-5s clk-min=%-5s clk-max=%-5s mem=%-6s temp=%-4s freq=%-4s voltage=%-3s power=%s\n" "$n" \
+            "${VOLTAGE_OFFSET:-0}" "${VOLTAGE_MAX:-$VMAX}" "${CLK_MIN:--}" \
+            "${CLK_MAX:--}" "${MEM_SPEED:-$MEM_STOCK}" \
             "${TEMP_LIMIT:-$TEMP_STOCK}" "${PCODE_FREQ_OFFSET:--}" \
             "${PCODE_VOLTAGE_LIMIT:--}" "${PCODE_POWER_LIMIT:--}" )
       done
@@ -307,14 +309,19 @@ cmd_profile(){ # save|load|list|names|delete a named OC profile
       mkdir -p "$PROFDIR"
       local VOLTAGE_OFFSET VOLTAGE_MAX MEM_SPEED TEMP_LIMIT
       local PCODE_FREQ_OFFSET PCODE_VOLTAGE_LIMIT PCODE_POWER_LIMIT
+      local CLK_MIN CLK_MAX
       [ -r "$CONF" ] && . "$CONF" 2>/dev/null || true
       PCODE_FREQ_OFFSET=$([ -r "$FO" ] && cat "$FO" 2>/dev/null || true)
       PCODE_VOLTAGE_LIMIT=$([ -r "$VL" ] && cat "$VL" 2>/dev/null || true)
       PCODE_POWER_LIMIT=$([ -r "$PL" ] && cat "$PL" 2>/dev/null || true)
+      CLK_MIN=$([ -r "$FREQ/min_freq" ] && cat "$FREQ/min_freq" 2>/dev/null || true)
+      CLK_MAX=$([ -r "$FREQ/max_freq" ] && cat "$FREQ/max_freq" 2>/dev/null || true)
       { echo "VOLTAGE_OFFSET=${VOLTAGE_OFFSET:-0}"
         echo "VOLTAGE_MAX=${VOLTAGE_MAX:-$VMAX}"
         echo "MEM_SPEED=${MEM_SPEED:-$MEM_STOCK}"
         echo "TEMP_LIMIT=${TEMP_LIMIT:-$TEMP_STOCK}"
+        [[ "$CLK_MIN" =~ ^[0-9]+$ ]] && echo "CLK_MIN=$CLK_MIN"
+        [[ "$CLK_MAX" =~ ^[0-9]+$ ]] && echo "CLK_MAX=$CLK_MAX"
         [[ "$PCODE_FREQ_OFFSET" =~ ^[0-9]+$ ]] && echo "PCODE_FREQ_OFFSET=$PCODE_FREQ_OFFSET"
         [[ "$PCODE_VOLTAGE_LIMIT" =~ ^[0-9]+$ ]] && echo "PCODE_VOLTAGE_LIMIT=$PCODE_VOLTAGE_LIMIT"
         [[ "$PCODE_POWER_LIMIT" =~ ^[0-9]+$ ]] && echo "PCODE_POWER_LIMIT=$PCODE_POWER_LIMIT"
@@ -332,6 +339,7 @@ cmd_profile(){ # save|load|list|names|delete a named OC profile
       local pf="$PROFDIR/$name.conf"; [ -r "$pf" ] || die "no such profile '$name'"
       local VOLTAGE_OFFSET VOLTAGE_MAX MEM_SPEED TEMP_LIMIT
       local PCODE_FREQ_OFFSET PCODE_VOLTAGE_LIMIT PCODE_POWER_LIMIT
+      local CLK_MIN CLK_MAX
       . "$pf"
       wake; have_oc; save_stock
       if [ -e "$PL" ] && [[ "${PCODE_POWER_LIMIT:-}" =~ ^[0-9]+$ ]]; then
@@ -351,6 +359,13 @@ cmd_profile(){ # save|load|list|names|delete a named OC profile
       fi
       if [ -e "$MS" ]; then echo "${MEM_SPEED:-$MEM_STOCK}" > "$MS"; persist_kv MEM_SPEED "${MEM_SPEED:-$MEM_STOCK}"; fi
       if [ -e "$TL" ]; then echo "${TEMP_LIMIT:-$TEMP_STOCK}" > "$TL"; persist_kv TEMP_LIMIT "${TEMP_LIMIT:-$TEMP_STOCK}"; fi
+      # Restore clock limits last: PCODE frequency offset must refresh RP0 first.
+      if [ -e "$FREQ/max_freq" ] && [[ "${CLK_MAX:-}" =~ ^[0-9]+$ ]]; then
+        echo "$CLK_MAX" > "$FREQ/max_freq"
+      fi
+      if [ -e "$FREQ/min_freq" ] && [[ "${CLK_MIN:-}" =~ ^[0-9]+$ ]]; then
+        echo "$CLK_MIN" > "$FREQ/min_freq"
+      fi
       echo "loaded profile '$name'."
       ;;
     delete|rm)

@@ -1205,8 +1205,9 @@ class VoltageCurveView(Gtk.Box):
         top.append(self.telemetry)
         plbl = Gtk.Label(label="Profile"); plbl.add_css_class("field-label")
         top.append(plbl)
-        top.append(info_icon("Save the current curve, overclock settings, memory and temperature "
-                             "as a named profile. Loading applies the saved settings immediately."))
+        top.append(info_icon("Save the current curve, overclock settings, clock limits, memory and "
+                             "temperature as a named profile. Loading applies PCODE settings "
+                             "before restoring the clock limits."))
         self.prof_names = []
         self.prof_dd = Gtk.DropDown.new_from_strings(["(none saved)"])
         self.prof_dd.set_sensitive(False)
@@ -1504,7 +1505,7 @@ class VoltageCurveView(Gtk.Box):
 
     def _prof_save(self, *_):
         dlg = Adw.MessageDialog(transient_for=self.window, heading="Save profile",
-                                body="Name this profile (curve, overclock settings, memory and temperature):")
+                                body="Name this profile (curve, overclock settings, clocks, memory and temperature):")
         entry = Gtk.Entry(placeholder_text="e.g. daily, gaming, quiet", activates_default=True)
         dlg.set_extra_child(entry)
         dlg.add_response("cancel", "Cancel")
